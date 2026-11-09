@@ -27,6 +27,29 @@ let
   kubernetes-helm = pkgs.wrapHelm pkgs.kubernetes-helm {
     plugins = [ pkgs.kubernetes-helmPlugins.helm-diff ];
   };
+  openshell = pkgs.stdenvNoCC.mkDerivation rec {
+    pname = "openshell";
+    version = "0.1.7";
+    src = pkgs.fetchurl {
+      url = "https://github.com/NVIDIA/OpenShell/releases/download/v${version}/openshell_${version}-1_amd64.deb";
+      sha256 = "c0bbac200db9a4cf691b0bc6dd23e1cf03c0e8156dd71f368ae6bf8e48405fe6";
+    };
+    nativeBuildInputs = [ pkgs.dpkg pkgs.autoPatchelfHook ];
+    buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+    dontStrip = true;
+    unpackPhase = ''
+      dpkg-deb -x "$src" .
+    '';
+    installPhase = ''
+      mkdir -p "$out/bin" "$out/libexec/openshell" "$out/share/doc/openshell"
+      install -m 0755 usr/bin/openshell "$out/bin/openshell"
+      install -m 0755 usr/bin/openshell-gateway "$out/bin/openshell-gateway"
+      install -m 0755 usr/bin/openshell-prover "$out/bin/openshell-prover"
+      install -m 0755 usr/libexec/openshell/openshell-driver-vm "$out/libexec/openshell/openshell-driver-vm"
+      cp -r usr/share/doc/openshell/* "$out/share/doc/openshell/"
+    '';
+    meta.mainProgram = "openshell";
+  };
 in {
   home.username = "bchapman";
   home.homeDirectory = "/home/bchapman";
@@ -44,7 +67,7 @@ in {
     keyringWithGar uv pixi bun deno pnpm
     brave libreoffice inkscape
     gh go-task glow lazygit gitu mdbook pandoc pkgs.unstable.harper clj-kondo clojure-lsp
-    kubectl kubernetes-helm k9s argo-workflows terraform terraform-docs google-cloud-sdk crane pkgs.unstable.gcx pre-commit pkgs.unstable.prek
+    kubectl kubernetes-helm k9s argo-workflows terraform terraform-docs google-cloud-sdk crane pkgs.unstable.gcx openshell pre-commit pkgs.unstable.prek
     ffmpeg graphviz imagemagick qpdf sqlite ncdu parallel datamash tree fx jetbrains-mono
     bubblewrap gnupatch curl xdg-utils socat yt-dlp gitleaks semgrep trivy
     mysql84
@@ -111,5 +134,33 @@ in {
       Unit = "dotfiles-daily-backup.service";
     };
     Install.WantedBy = [ "timers.target" ];
+  };
+
+  systemd.user.services.openshell-gateway = {
+    Unit = {
+      Description = "OpenShell Gateway";
+      Documentation = "https://github.com/NVIDIA/OpenShell";
+      After = [ "default.target" ];
+    };
+    Service = {
+      Type = "simple";
+      StateDirectory = "openshell/gateway";
+      Environment = [
+        "OPENSHELL_LOCAL_TLS_DIR=%h/.local/state/openshell/tls"
+        "PATH=${openshell}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+      ];
+      EnvironmentFile = "-%E/openshell/gateway.env";
+      ExecStartPre = [
+        "${openshell}/bin/openshell-gateway config preflight"
+        "${openshell}/bin/openshell-gateway generate-certs --output-dir \${OPENSHELL_LOCAL_TLS_DIR} --server-san host.openshell.internal"
+      ];
+      ExecStart = "${openshell}/bin/openshell-gateway";
+      Restart = "on-failure";
+      RestartSec = "5s";
+      PrivateTmp = true;
+      UMask = "0077";
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 }
