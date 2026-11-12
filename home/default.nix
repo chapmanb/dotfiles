@@ -9,6 +9,60 @@ let
     mkdir -p "$out/bin"
     ln -s "${pkgs.python3.withPackages (ps: [ ps.keyring ps.keyrings-google-artifactregistry-auth ])}/bin/keyring" "$out/bin/keyring"
   '';
+  # Prebuilt manylinux wheels expect C++/zlib/X11/GL shared libraries that Nix's
+  # dynamic linker does not search in /usr/lib; embed GC-rooted DT_RPATH and
+  # DT_NEEDED entries on the interpreter ELF so dlopen resolves them without
+  # leaking LD_LIBRARY_PATH into child processes.
+  manylinuxLibraryPath = lib.makeLibraryPath (with pkgs; [
+    stdenv.cc.cc zlib bzip2 xz openssl expat libffi libuuid glib
+    libGL libx11 libxext libxrender libice libsm
+  ]);
+  wrapManylinuxPython = python: pkgs.symlinkJoin {
+    name = "${python.pname}-${python.version}-manylinux";
+    paths = [ python ];
+    nativeBuildInputs = [ pkgs.patchelf ];
+    postBuild = ''
+      interp="$out/bin/python${python.pythonVersion}"
+      rm "$interp" "$out/bin/python" "$out/bin/python3"
+      cp "${python}/bin/python${python.pythonVersion}" "$interp"
+      chmod 0755 "$interp"
+      existingRpath="$(patchelf --print-rpath "$interp")"
+      patchelf \
+        --add-needed libstdc++.so.6 \
+        --add-needed libz.so.1 \
+        --force-rpath \
+        --set-rpath "${manylinuxLibraryPath}:$existingRpath" \
+        "$interp"
+      ln -s "python${python.pythonVersion}" "$out/bin/python"
+      ln -s "python${python.pythonVersion}" "$out/bin/python3"
+    '';
+    passthru = python.passthru // { inherit (python) pythonVersion version pname; };
+    meta = python.meta;
+  };
+  python315 = wrapManylinuxPython pkgs.python315;
+  python314 = wrapManylinuxPython pkgs.python314;
+  python313 = wrapManylinuxPython pkgs.python313;
+  python312 = wrapManylinuxPython pkgs.python312;
+  python311 = wrapManylinuxPython pkgs.python311;
+  # Prefer Nix interpreters over downloaded uv runtimes, and place Python 3.14
+  # ahead of bleeding-edge 3.15 when projects omit .python-version so locked
+  # native wheels resolve without falling back to source builds.
+  uv = pkgs.symlinkJoin {
+    name = "uv-${pkgs.uv.version}-nix-python";
+    paths = [ pkgs.uv ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      mkdir -p "$out/libexec/uv-python"
+      ln -s "${config.home.profileDirectory}/bin/python3.14" "$out/libexec/uv-python/python3"
+      ln -s "${config.home.profileDirectory}/bin/python3.14" "$out/libexec/uv-python/python"
+      for tool in uv uvx; do
+        rm "$out/bin/$tool"
+        makeWrapper "${pkgs.uv}/bin/$tool" "$out/bin/$tool" \
+          --set-default UV_PYTHON_PREFERENCE system \
+          --prefix PATH : "${config.home.profileDirectory}/libexec/uv-python:${python314}/bin"
+      done
+    '';
+  };
   # The upstream slow-log script has an unusable Perl shebang and needs my_print_defaults.
   mysql84 = pkgs.symlinkJoin {
     name = "mysql-${pkgs.mysql84.version}-slowlog-runtime";
@@ -102,6 +156,7 @@ in {
     CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
     NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
     GIT_SSL_CAINFO = "/etc/ssl/certs/ca-certificates.crt";
+    UV_PYTHON_PREFERENCE = "system";
   };
 
   systemd.user.services.dotfiles-daily-backup = {

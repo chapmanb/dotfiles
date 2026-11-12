@@ -359,6 +359,8 @@ class TestFlakeAndHome(unittest.TestCase):
         for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
                      "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"):
             self.assertIn(f'{name} = "/etc/ssl/certs/ca-certificates.crt";', variables.group(1))
+        self.assertIn('UV_PYTHON_PREFERENCE = "system";', variables.group(1))
+        self.assertNotIn("LD_LIBRARY_PATH", variables.group(1))
         self.assertIn('home.username = "bchapman";', home)
         self.assertIn('home.homeDirectory = "/home/bchapman";', home)
         self.assertIn('home.stateVersion = "24.11";', home)
@@ -433,6 +435,32 @@ class TestFlakeAndHome(unittest.TestCase):
             'ln -s "${pkgs.python3.withPackages (ps: [ ps.keyring '
             'ps.keyrings-google-artifactregistry-auth ])}/bin/keyring" "$out/bin/keyring"',
         )
+        wrapper = re.search(
+            r"wrapManylinuxPython = python: pkgs\.symlinkJoin \{(.*?)\n  \};",
+            home, re.DOTALL,
+        )
+        self.assertIsNotNone(wrapper, "Nix Python runtimes must resolve manylinux libraries via ELF RPATH")
+        for token in (
+            'nativeBuildInputs = [ pkgs.patchelf ];',
+            '--add-needed libstdc++.so.6',
+            '--add-needed libz.so.1',
+            '--force-rpath',
+            '--set-rpath "${manylinuxLibraryPath}:$existingRpath"',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, wrapper.group(1))
+        for version in ("315", "314", "313", "312", "311"):
+            with self.subTest(python=version):
+                self.assertIn(f"python{version} = wrapManylinuxPython pkgs.python{version};", home)
+        uv_wrapper = re.search(r"uv = pkgs\.symlinkJoin \{(.*?)\n  \};", home, re.DOTALL)
+        self.assertIsNotNone(uv_wrapper, "uv must prefer Nix Python runtimes with prebuilt wheel support")
+        for token in (
+            "paths = [ pkgs.uv ];",
+            "--set-default UV_PYTHON_PREFERENCE system",
+            '--prefix PATH : "${config.home.profileDirectory}/libexec/uv-python:${python314}/bin"',
+        ):
+            with self.subTest(uv=token):
+                self.assertIn(token, uv_wrapper.group(1))
 
     def test_bashrc_cd_activates_healthy_venv_and_skips_broken_python_symlink(self):
         shell = (ROOT / "bashrc").read_text()
