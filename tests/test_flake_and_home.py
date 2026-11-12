@@ -21,7 +21,7 @@ EXISTING_HOME_PACKAGES = {
     "ruff", "pyright", "tree-sitter", "xclip", "wl-clipboard", "pass", "gnupg",
     "pkgs.unstable.nodejs_24", "python315", "uv", "pixi", "bun", "deno", "pnpm",
     "brave", "libreoffice", "inkscape",
-    "gh", "go-task", "glow", "lazygit", "gitu", "mdbook", "pandoc", "pkgs.unstable.harper",
+    "gh", "go-task", "glow", "pkgs.unstable.mdfried", "lazygit", "gitu", "mdbook", "pandoc", "pkgs.unstable.harper",
     "clj-kondo", "clojure-lsp",
     "kubectl", "kubernetes-helm", "k9s", "argo-workflows", "terraform", "terraform-docs", "google-cloud-sdk",
     "crane", "pkgs.unstable.gcx", "pre-commit", "pkgs.unstable.prek", "ffmpeg", "graphviz", "imagemagick", "qpdf", "sqlite", "ncdu", "parallel",
@@ -578,6 +578,7 @@ class TestFlakeAndHome(unittest.TestCase):
         self.assertNotIn("harper", overlay.group(1).split())
         self.assertNotIn("prek", overlay.group(1).split())
         self.assertNotIn("gcx", overlay.group(1).split())
+        self.assertNotIn("mdfried", overlay.group(1).split())
         home_module = (ROOT / "home/default.nix").read_text()
         packages = re.search(r"home\.packages = with pkgs;\s*\[([^]]+)\];", home_module)
         self.assertIsNotNone(packages)
@@ -591,6 +592,8 @@ class TestFlakeAndHome(unittest.TestCase):
         self.assertNotIn("prek", packages.group(1).split())
         self.assertIn("pkgs.unstable.gcx", packages.group(1).split())
         self.assertNotIn("gcx", packages.group(1).split())
+        self.assertIn("pkgs.unstable.mdfried", packages.group(1).split())
+        self.assertNotIn("mdfried", packages.group(1).split())
 
         with tempfile.TemporaryDirectory(prefix="test-shell-transition-") as temporary:
             home = Path(temporary)
