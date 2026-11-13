@@ -579,21 +579,9 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         policy_paths = [self.system / path for path in gatekeeper.BROWSER_POLICY_CONFIGS]
         expected_policy = gatekeeper.browser_policy_content(ROOT)
         parsed_policy = json.loads(expected_policy)
-        self.assertEqual(parsed_policy["ExtensionInstallForcelist"], [
-            "aapbdbdomjkkjkaonfhkkikfgjllcleb",
-            "bnjglocicdkmhmoohhfkfkbbkejdhdgc",
-            "lodbfhdipoipcjmlebjbgmmgekckhpfb",
-            "mphdppdgoagghpmmhodmfajjlloijnbd",
-            "nngceckbapebfimnlniiiahkandclblb",
-        ])
-        self.assertEqual(parsed_policy["ExtensionInstallBlocklist"], [
-            "dahenjhkoodjbpjheillcadbppiidmhp",
-            "eedlgdlajadkbbjoobobefphmfkcchfk",
-            "egpjdkipkomnmjhjmdamaniclmdlobbo",
-            "gphhapmejobijbbhgpjhcjognlahblep",
-            "jpmkfafbacpgapdghgdpembnojdlgkdl",
-            "oldceeleldhonbafppcapldpdifcinji",
-        ])
+        manifest = json.loads((ROOT / "config/chromium/extensions.json").read_text())
+        self.assertEqual(parsed_policy["ExtensionInstallForcelist"], sorted(manifest["extensions"]))
+        self.assertEqual(parsed_policy["ExtensionInstallBlocklist"], sorted(manifest["blocked"]))
         code, output, errors = self.invoke("activate-host-bridge")
         self.assertEqual(code, 0, errors)
         writes = json.loads(output)["write"]

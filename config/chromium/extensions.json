@@ -1,9 +1,9 @@
 {
   "extensions": {
     "aapbdbdomjkkjkaonfhkkikfgjllcleb": "Google Translate",
+    "beakmhbijpdhipnjhnclmhgjlddhidpe": "linkding extension",
     "bnjglocicdkmhmoohhfkfkbbkejdhdgc": "FlowCrypt: Encrypt Gmail with PGP",
     "lodbfhdipoipcjmlebjbgmmgekckhpfb": "Harper",
-    "mphdppdgoagghpmmhodmfajjlloijnbd": "Pinboard Plus",
     "nngceckbapebfimnlniiiahkandclblb": "Bitwarden Password Manager"
   },
   "blocked": {
@@ -12,6 +12,7 @@
     "egpjdkipkomnmjhjmdamaniclmdlobbo": "Firenvim",
     "gphhapmejobijbbhgpjhcjognlahblep": "GNOME Shell integration",
     "jpmkfafbacpgapdghgdpembnojdlgkdl": "AWS Extend Switch Roles",
+    "mphdppdgoagghpmmhodmfajjlloijnbd": "Pinboard Plus",
     "oldceeleldhonbafppcapldpdifcinji": "LanguageTool"
   }
 }

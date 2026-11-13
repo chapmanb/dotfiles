@@ -105,6 +105,8 @@ let
     meta.mainProgram = "openshell";
   };
 in {
+  imports = [ ./bookmarks.nix ];
+
   home.username = "bchapman";
   home.homeDirectory = "/home/bchapman";
   home.stateVersion = "24.11";

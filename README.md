@@ -40,6 +40,56 @@ Eastern user timer. Inspect it with
 `journalctl --user -u dotfiles-daily-backup.service`.
 Passwords, credentials and Cisco assets must stay outside this repository.
 
+## Local bookmarks
+
+The Bookmark Service runs linkding as an unprivileged user service at
+`http://127.0.0.1:9990`. The private Bookmark Store lives in
+`~/.local/share/linkding` outside this checkout. Background workers, automatic
+HTML snapshots, favicon lookups, preview scraping and external web archiving
+are disabled by default. Authentication stays enabled with a ten-year browser
+session lifetime; do not expose this service beyond loopback.
+
+Activate the standalone Home Manager configuration after tracking the intended
+changes:
+
+```sh
+home-manager switch --flake "git+file://$HOME/.dotfiles#bchapman@bchapman-ubnt"
+systemctl --user status linkding.service
+```
+
+Home Manager installs the linkding extension in Brave. To also refresh managed
+Chrome policies on Ubuntu, use `bin/migration-gatekeeper activate-host-bridge`
+to preview, then `bin/migration-gatekeeper activate-host-bridge --execute --confirm`
+in an attended host terminal after satisfying the backup and host preflight
+gates. This also activates Home Manager. Reload policies at `chrome://policy`
+or restart the browser. Pinboard Plus is blocklisted and removed by policy.
+
+On first start, the service creates a secret key, migrates SQLite in WAL mode,
+and provisions the local `bchapman` superuser and API token. Read
+`~/.local/share/linkding/credentials.env` locally for `LINKDING_URL`,
+`LINKDING_USERNAME`, `LINKDING_PASSWORD` and `LINKDING_API_TOKEN`. Use the username
+and password for a one-time web login. In the linkding extension options, pair
+the service URL with the API token and enable `Use browser metadata` so capture
+uses the authenticated tab's title and description rather than fetching pages.
+Use `Alt+Shift+L` to save a tab, or `ld` followed by Space and a query in the
+address bar to search. Never paste credentials into logs or commit them.
+
+Export bookmarks from Pinboard in Netscape HTML format. Sign in at
+`http://127.0.0.1:9990` and upload the file through linkding's import settings.
+The service allows five-minute import requests. Check imported tags,
+descriptions, timestamps and unread states before retiring the export.
+Restarts preserve keys, password hashes, tokens and profile preferences; do not
+delete `credentials.env` to reset a password.
+
+Nightly encrypted Restic backups include the Bookmark Store and a consistent
+single-file Bookmark Snapshot at `backup/db.sqlite3`. For recovery, stop
+`linkding.service`, restore the store into its original location, and replace
+`db.sqlite3` with `backup/db.sqlite3` if recovering from the snapshot. Remove
+stale `db.sqlite3-wal` and `db.sqlite3-shm` files only while the service is
+stopped. Keep directories at `0700` and credentials and secret key at `0600`,
+with no symlinks, then start `linkding.service`. Restore the original key and
+credentials together to retain browser sessions and extension pairing.
+
 ## Host recovery in Snapshot Backup
 
 Install both root helpers with `bin/daily-backup install-root-helper` (preview),

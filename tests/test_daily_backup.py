@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -38,6 +39,7 @@ SNAPSHOT_PATHS = (
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
     ".local/bin", ".config/monitors.xml", ".config/dconf", ".config/gh",
     ".config/glab-cli", ".config/gcloud", ".docker/config.json", ".local/share/keyrings",
+    ".local/share/linkding",
 )
 ARTIFACTS = (
     ".venv", "venv", ".pixi", "node_modules", "target", "__pycache__", ".mypy_cache",
@@ -58,6 +60,7 @@ class OfflineRunner:
         self.restic_outputs = {}
         self.trash_listing = []
         self.snapshot_files = set()
+        self.snapshot_contents = {}
         self.exclusion_text = ""
         self.password_observations = []
         self.config_observations = []
@@ -149,6 +152,8 @@ class OfflineRunner:
                         if not any(str(path) == pattern or str(path).startswith(pattern + "/")
                                    for pattern in excluded):
                             self.snapshot_files.add(str(path))
+                            if path.is_file() and not path.is_symlink():
+                                self.snapshot_contents[str(path)] = path.read_bytes()
                 self.snapshots = [{"id": "b" * 64, "paths": sources}]
             elif operation == "snapshots":
                 if args[operation_index + 1:] != ["--json"]:
@@ -1071,6 +1076,111 @@ class TestDailyBackup(unittest.TestCase):
         self.assertNotIn(str(blocked), self.runner.exclusion_text.splitlines())
         self.assertEqual(len(self.restic_calls("backup")), 1)
 
+    def test_bookmark_snapshot_and_restic_capture(self):
+        self.ok("init")
+        store = self.home / ".local/share/linkding"
+        database = store / "db.sqlite3"
+        backup = store / "backup"
+        snapshot = backup / "db.sqlite3"
+
+        # Neither an uninitialized store nor an absent database blocks backups.
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                if initialized:
+                    store.mkdir(parents=True, mode=0o700)
+                self.ok("run")
+                self.ok("verify")
+                self.assertFalse(snapshot.exists())
+
+        with contextlib.closing(sqlite3.connect(database)) as live:
+            self.assertEqual(live.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            live.execute("PRAGMA wal_autocheckpoint=0")
+            live.execute("CREATE TABLE bookmarks (url TEXT)")
+            live.commit()
+            for rows in (("https://first.example",), ("https://second.example",)):
+                live.executemany("INSERT INTO bookmarks VALUES (?)", [(url,) for url in rows])
+                live.commit()
+                self.assertGreater(Path(str(database) + "-wal").stat().st_size, 0)
+                previous = snapshot.read_bytes() if snapshot.exists() else None
+                with contextlib.ExitStack() as stack:
+                    old = stack.enter_context(snapshot.open("rb")) if previous else None
+                    result = self.ok("run")
+                    if old:
+                        self.assertEqual(old.read(), previous)
+                        self.assertNotEqual(os.fstat(old.fileno()).st_ino, snapshot.stat().st_ino)
+                self.assertIn(str(store), result["sources"])
+                self.assertIn(str(store), self.runner.snapshots[-1]["paths"])
+                self.assertIn(str(snapshot), self.runner.snapshot_files)
+                self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(snapshot.stat().st_mode), 0o600)
+                self.assertEqual(list(backup.iterdir()), [snapshot])
+                captured = self.root / "captured.sqlite3"
+                captured.write_bytes(self.runner.snapshot_contents[str(snapshot)])
+                with contextlib.closing(sqlite3.connect(captured.as_uri() + "?immutable=1", uri=True)) as copy:
+                    self.assertEqual(copy.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertEqual(copy.execute("SELECT url FROM bookmarks ORDER BY url").fetchall(),
+                                     live.execute("SELECT url FROM bookmarks ORDER BY url").fetchall())
+                self.ok("verify")
+
+        def unchanged_tree(path):
+            paths = [path, *sorted(path.rglob("*"))] if path.is_dir() else [path]
+            return [(str(item.relative_to(path)), item.lstat().st_mode,
+                     item.read_bytes() if item.is_file() else None) for item in paths]
+
+        for path in (store, backup, database, snapshot):
+            with self.subTest(symlink=path.relative_to(self.home)):
+                target = path.with_name(path.name + ".saved")
+                path.rename(target)
+                before = unchanged_tree(target)
+                path.symlink_to(target.name)
+                try:
+                    for command in ("run", "verify"):
+                        self.runner.calls.clear()
+                        self.assertEqual(self.cli(command)[0], 1)
+                        self.assertFalse(any(call[0] == "restic" for call in self.runner.calls))
+                        self.assertEqual(unchanged_tree(target), before)
+                finally:
+                    path.unlink()
+                    target.rename(path)
+
+        for directory in (store, backup):
+            for mode in (0o750, 0o755):
+                with self.subTest(directory=directory.name, mode=oct(mode)):
+                    directory.chmod(mode)
+                    before = unchanged_tree(store)
+                    try:
+                        for command in ("run", "verify"):
+                            self.runner.calls.clear()
+                            self.assertEqual(self.cli(command)[0], 1)
+                            self.assertFalse(any(call[0] == "restic" for call in self.runner.calls))
+                            self.assertEqual(unchanged_tree(store), before)
+                    finally:
+                        directory.chmod(0o700)
+
+        for path in (database, snapshot):
+            with self.subTest(nonregular=path.name):
+                content = path.read_bytes()
+                path.unlink()
+                path.mkdir(mode=0o700)
+                try:
+                    for command in ("run", "verify"):
+                        self.runner.calls.clear()
+                        self.assertEqual(self.cli(command)[0], 1)
+                        self.assertFalse(any(call[0] == "restic" for call in self.runner.calls))
+                finally:
+                    path.rmdir()
+                    path.write_bytes(content)
+                    path.chmod(0o600)
+
+        # A failed copy preserves the last complete snapshot and removes its temporary sibling.
+        previous = snapshot.read_bytes()
+        database.write_bytes(b"not a SQLite database")
+        self.runner.calls.clear()
+        self.assertEqual(self.cli("run")[0], 1)
+        self.assertEqual(snapshot.read_bytes(), previous)
+        self.assertEqual(list(backup.iterdir()), [snapshot])
+        self.assertFalse(any(call[0] == "restic" for call in self.runner.calls))
+
     def test_run_executes_restic_snapshot_with_exclusions_and_retention(self):
         self.ok("init")
         for relative in SNAPSHOT_PATHS:
@@ -1082,6 +1192,8 @@ class TestDailyBackup(unittest.TestCase):
                 self.file(path)
             else:
                 self.file(path / "config")
+                if relative == ".local/share/linkding":
+                    path.chmod(0o700)
         code = self.home / "ginkgo/code"
         active = code / "active"
         self.file(active / "main.py", timestamp=NEW)

@@ -1,7 +1,7 @@
 """Daily encrypted snapshots, browsable document sync, and verified retirement."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
@@ -11,6 +11,7 @@ import re
 import secrets
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -36,6 +37,7 @@ SNAPSHOT_ROOTS = (
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
     ".local/bin", ".config/monitors.xml", ".config/dconf", ".config/gh",
     ".config/glab-cli", ".config/gcloud", ".docker/config.json", ".local/share/keyrings",
+    ".local/share/linkding",
 )
 EXCLUDED_CODE_REPOS = frozenset({"acs-mirror-local", "ginkgo-mirror-local", "hamilton-ultimate"})
 PRIVATE_EXCLUSIONS = (
@@ -438,6 +440,66 @@ class DailyBackup:
             digest = write_protected_bundle(stage_fd, opened, owner)
         return {"stage": str(self.stage), "status": "STAGED", "sha256": digest}
 
+    @contextmanager
+    def _bookmark_directories(self):
+        with ExitStack() as stack:
+            try:
+                store_fd = stack.enter_context(open_real_directory(self.home / ".local/share/linkding"))
+            except FileNotFoundError:
+                yield None, None
+                return
+            owner = self.home.stat()
+            require_private_directory(store_fd, owner.st_uid, owner.st_gid)
+            for name in ("db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm"):
+                self._bookmark_file(store_fd, name)
+            try:
+                backup_fd = os.open("backup", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                    dir_fd=store_fd)
+            except FileNotFoundError:
+                backup_fd = None
+            if backup_fd is not None:
+                stack.callback(os.close, backup_fd)
+                require_private_directory(backup_fd, owner.st_uid, owner.st_gid)
+                self._bookmark_file(backup_fd, "db.sqlite3")
+            yield store_fd, backup_fd
+
+    def _bookmark_file(self, directory_fd, name):
+        try:
+            info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise BackupError(f"Bookmark database must be a regular file, not a symlink: {name}")
+        return info
+
+    def stage_bookmark_snapshot(self):
+        with self._bookmark_directories() as (store_fd, backup_fd), ExitStack() as stack:
+            if store_fd is None or self._bookmark_file(store_fd, "db.sqlite3") is None:
+                return
+            if backup_fd is None:
+                os.mkdir("backup", mode=0o700, dir_fd=store_fd)
+                backup_fd = os.open("backup", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                    dir_fd=store_fd)
+                stack.callback(os.close, backup_fd)
+                owner = self.home.stat()
+                require_private_directory(backup_fd, owner.st_uid, owner.st_gid)
+            source_fd = os.open("db.sqlite3", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                dir_fd=store_fd)
+            stack.callback(os.close, source_fd)
+            if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+                raise BackupError("Bookmark database must be a regular file")
+            with private_temporary(backup_fd) as (name, stream):
+                # SQLite resolves the pinned source descriptor to discover its live WAL.
+                source_uri = f"file:/proc/self/fd/{source_fd}?mode=ro"
+                destination = f"/proc/self/fd/{backup_fd}/{name}"
+                with closing(sqlite3.connect(source_uri, uri=True)) as source, \
+                        closing(sqlite3.connect(destination)) as snapshot:
+                    source.backup(snapshot)
+                os.fsync(stream.fileno())
+                self._bookmark_file(backup_fd, "db.sqlite3")
+                os.replace(name, "db.sqlite3", src_dir_fd=backup_fd, dst_dir_fd=backup_fd)
+                os.fsync(backup_fd)
+
     def _require_password(self):
         if self.password.is_symlink() or not self.password.is_file():
             raise BackupError("Run daily-backup init to provision the restic password file")
@@ -583,6 +645,7 @@ class DailyBackup:
         self._require_password()
         self._require_real_roots(BROWSABLE_ROOTS + GINKGO_ROOTS)
         self.stage_corp_stack()
+        self.stage_bookmark_snapshot()
         sources = self.snapshot_sources()
         exclusions = self.state / "restic-excludes.txt"
         write_private(exclusions, "\n".join(self.exclusion_patterns(sources)) + "\n")
@@ -624,6 +687,8 @@ class DailyBackup:
         self._write_report(report)
         try:
             self._require_real_roots(GINKGO_ROOTS)
+            with self._bookmark_directories():
+                pass
             if self._has_host_recovery():
                 self._require_host_recovery(self.stage)
                 self._require_protected_bundle(self.stage)
@@ -750,7 +815,7 @@ def main(argv=None, runner=None):
                                 for tier in ("Snapshot Backup", "Browsable Sync")) else 1
             return 0
     except (BackupError, GateError, OSError, ValueError, TypeError, KeyError, AttributeError,
-            subprocess.CalledProcessError) as error:
+            sqlite3.Error, subprocess.CalledProcessError) as error:
         # Subprocess output may contain credentials; do not echo it.
         message = "External backup command failed" if isinstance(error, subprocess.CalledProcessError) else str(error)
         print(f"daily-backup: {message}", file=sys.stderr)
