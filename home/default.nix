@@ -123,7 +123,7 @@ in {
     keyringWithGar uv pixi bun deno pnpm
     brave libreoffice inkscape
     gh go-task glow pkgs.unstable.mdfried lazygit gitu mdbook pandoc pkgs.unstable.harper clj-kondo clojure-lsp
-    kubectl kubernetes-helm k9s argo-workflows terraform terraform-docs google-cloud-sdk crane pkgs.unstable.gcx openshell pre-commit pkgs.unstable.prek
+    kubectl kubernetes-helm k9s kind argo-workflows terraform terraform-docs google-cloud-sdk crane pkgs.unstable.gcx openshell pre-commit pkgs.unstable.prek
     ffmpeg graphviz imagemagick qpdf sqlite ncdu parallel datamash tree fx jetbrains-mono
     bubblewrap gnupatch curl xdg-utils socat yt-dlp gitleaks semgrep trivy
     mysql84
