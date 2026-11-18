@@ -20,7 +20,37 @@ pull_acs_scheduler() {
         git pull origin master
 }
 
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/nightly-maintenance"
+skip_shutdown_file="$state_dir/skip-shutdown"
+
+shutdown_disabled() {
+    [ -e "$skip_shutdown_file" ]
+}
+
+disable_shutdown() {
+    mkdir -p "$state_dir"
+    : > "$skip_shutdown_file"
+    echo "nightly-maintenance: nightly shutdown disabled ($skip_shutdown_file)"
+}
+
+enable_shutdown() {
+    rm -f "$skip_shutdown_file"
+    echo "nightly-maintenance: nightly shutdown enabled"
+}
+
+print_shutdown_status() {
+    if shutdown_disabled; then
+        echo "nightly-maintenance: nightly shutdown is disabled ($skip_shutdown_file)"
+    else
+        echo "nightly-maintenance: nightly shutdown is enabled"
+    fi
+}
+
 shutdown_if_nightly_window() {
+    if shutdown_disabled; then
+        echo "nightly-maintenance: skipping shutdown (disabled via $skip_shutdown_file)"
+        return 0
+    fi
     local hour
     hour=$(TZ="America/New_York" date +%H)
     if [ "$((10#$hour))" -ge 21 ] || [ "$((10#$hour))" -lt 4 ]; then
@@ -30,34 +60,63 @@ shutdown_if_nightly_window() {
     fi
 }
 
-dotfiles_bin="$HOME/.dotfiles/bin"
+run_maintenance() {
+    local dotfiles_bin="$HOME/.dotfiles/bin"
 
-if ! "$dotfiles_bin/daily-backup" verify; then
-    echo "nightly-maintenance: backup verification failed; continuing to remaining steps" >&2
+    if ! "$dotfiles_bin/daily-backup" verify; then
+        echo "nightly-maintenance: backup verification failed; continuing to remaining steps" >&2
+    fi
+
+    if ! "$dotfiles_bin/system-update" run --execute --confirm --nightly --allow-inactive-drivestrike; then
+        echo "nightly-maintenance: system update failed; continuing to remaining steps" >&2
+    fi
+
+    if ! npx --yes skills update -g -y; then
+        echo "nightly-maintenance: agent skills update failed; continuing to remaining steps" >&2
+    fi
+
+    # Check, update, and sync acs-mirror (best-effort when off VPN)
+    if ! sync_acs_mirror; then
+        echo "nightly-maintenance: acs-mirror sync failed; continuing to remaining steps" >&2
+    fi
+
+    # Check, update, and sync ginkgo-software-mirror (best-effort when off VPN)
+    if ! sync_ginkgo_software_mirror; then
+        echo "nightly-maintenance: ginkgo-software-mirror sync failed; continuing to remaining steps" >&2
+    fi
+
+    # Pull latest master in acs-scheduler (best-effort when off VPN)
+    if ! pull_acs_scheduler; then
+        echo "nightly-maintenance: acs-scheduler pull failed; continuing to shutdown" >&2
+    fi
+
+    # Shut down the system during the nightly window (21:00-04:00 America/New_York)
+    shutdown_if_nightly_window
+}
+
+if [ "$#" -gt 1 ]; then
+    echo "Usage: nightly-maintenance [run|disable-shutdown|enable-shutdown|status]" >&2
+    exit 2
 fi
 
-if ! "$dotfiles_bin/system-update" run --execute --confirm --nightly --allow-inactive-drivestrike; then
-    echo "nightly-maintenance: system update failed; continuing to remaining steps" >&2
-fi
-
-if ! npx --yes skills update -g -y; then
-    echo "nightly-maintenance: agent skills update failed; continuing to remaining steps" >&2
-fi
-
-# Check, update, and sync acs-mirror (best-effort when off VPN)
-if ! sync_acs_mirror; then
-    echo "nightly-maintenance: acs-mirror sync failed; continuing to remaining steps" >&2
-fi
-
-# Check, update, and sync ginkgo-software-mirror (best-effort when off VPN)
-if ! sync_ginkgo_software_mirror; then
-    echo "nightly-maintenance: ginkgo-software-mirror sync failed; continuing to remaining steps" >&2
-fi
-
-# Pull latest master in acs-scheduler (best-effort when off VPN)
-if ! pull_acs_scheduler; then
-    echo "nightly-maintenance: acs-scheduler pull failed; continuing to shutdown" >&2
-fi
-
-# Shut down the system during the nightly window (21:00-04:00 America/New_York)
-shutdown_if_nightly_window
+case "${1:-run}" in
+    run)
+        run_maintenance
+        ;;
+    disable-shutdown)
+        disable_shutdown
+        ;;
+    enable-shutdown)
+        enable_shutdown
+        ;;
+    status)
+        print_shutdown_status
+        ;;
+    -h|--help)
+        echo "Usage: nightly-maintenance [run|disable-shutdown|enable-shutdown|status]"
+        ;;
+    *)
+        echo "Usage: nightly-maintenance [run|disable-shutdown|enable-shutdown|status]" >&2
+        exit 2
+        ;;
+esac

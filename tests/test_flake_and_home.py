@@ -726,6 +726,93 @@ class TestFlakeAndHome(unittest.TestCase):
                 ],
             )
 
+    def test_nightly_maintenance_can_disable_and_reenable_shutdown(self):
+        script = ROOT / "bin/nightly-maintenance"
+        with tempfile.TemporaryDirectory(prefix="test-nightly-shutdown-toggle-") as temporary:
+            root = Path(temporary)
+            home = root / "home"
+            (home / "ginkgo/code/acs-mirror").mkdir(parents=True)
+            (home / "ginkgo/code/ginkgo-software-mirror").mkdir(parents=True)
+            (home / "ginkgo/code/acs-scheduler").mkdir(parents=True)
+            bindir = root / "bin"
+            bindir.mkdir()
+            log = root / "calls.log"
+            dotfiles_bin = home / ".dotfiles/bin"
+            dotfiles_bin.mkdir(parents=True)
+            for name in ("daily-backup", "system-update"):
+                stub = dotfiles_bin / name
+                stub.write_text('#!/usr/bin/env bash\n'
+                                f'echo "{name} $*" >> "$CALL_LOG"\n')
+                stub.chmod(0o755)
+
+            for name, body in (
+                ("npx", 'echo "npx $*" >> "$CALL_LOG"\n'),
+                ("uv", 'echo "uv $*" >> "$CALL_LOG"\n'),
+                ("git", 'echo "git $*" >> "$CALL_LOG"\n'),
+                ("date", 'echo "22"\n'),
+                ("systemctl", 'echo "systemctl $*" >> "$CALL_LOG"\n'),
+                ("dbus-send", 'echo "dbus-send $*" >> "$CALL_LOG"\n'),
+            ):
+                stub = bindir / name
+                stub.write_text("#!/usr/bin/env bash\n" + body)
+                stub.chmod(0o755)
+
+            base_env = {
+                "HOME": str(home),
+                "PATH": f"{bindir}:/usr/bin:/bin",
+                "CALL_LOG": str(log),
+            }
+
+            initial_status = subprocess.run(
+                [str(script), "status"],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            self.assertIn("enabled", initial_status.stdout.lower())
+
+            subprocess.run(
+                [str(script), "disable-shutdown"],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            disabled_status = subprocess.run(
+                [str(script), "status"],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            self.assertIn("disabled", disabled_status.stdout.lower())
+
+            # Nightly run at 22:00 skips poweroff while shutdown is disabled.
+            subprocess.run(
+                [str(script)],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            self.assertNotIn("systemctl poweroff -i", log.read_text().splitlines())
+            self.assertIn("daily-backup verify", log.read_text().splitlines())
+            self.assertIn("git pull origin master", log.read_text().splitlines())
+
+            # Re-enabling shutdown restores poweroff during the nightly window.
+            log.unlink()
+            subprocess.run(
+                [str(script), "enable-shutdown"],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            subprocess.run(
+                [str(script)],
+                env=base_env,
+                check=True, text=True, capture_output=True,
+            )
+            self.assertIn("systemctl poweroff -i", log.read_text().splitlines())
+
+            bad = subprocess.run(
+                [str(script), "unknown-subcommand"],
+                env=base_env,
+                text=True, capture_output=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
