@@ -2,26 +2,26 @@
 
 ## Permanent architecture
 
-Ubuntu is the **Ubuntu Host Base**: boot, LUKS/LVM, kernel/OEM drivers,
-GNOME/GDM/Xorg, native `gnome-terminal` fallback, Docker, OpenSSH, Chrome, Zoom,
-and the mandatory **Corporate Endpoint Stack** stay native. The unified flake's
-`homeConfigurations."bchapman@bchapman-ubnt"` is the permanent **Declarative
-User-Space**: developer tools, language runtimes, Ghostty, Brave, LibreOffice,
-Inkscape and Redshift. WezTerm is retired.
+Ubuntu is the host base: boot, LUKS/LVM, kernel/OEM drivers, GNOME/GDM/Xorg,
+native `gnome-terminal` fallback, Docker, OpenSSH, Chrome, Zoom, and the mandatory
+Corporate Endpoint Stack stay native. The unified flake's
+`homeConfigurations."bchapman@bchapman-ubnt"` manages developer tools, language
+runtimes, Ghostty, Brave, LibreOffice, Inkscape and Redshift. WezTerm is retired.
 
-`hosts/bchapman-ubnt/` and `nixosConfigurations.bchapman-ubnt` are a **Dormant
-NixOS Reference**, not an active dual-boot target. The Cisco FHS browser launcher,
+`hosts/bchapman-ubnt/` and `nixosConfigurations.bchapman-ubnt` are a dormant NixOS
+reference, not an active dual-boot target. The Cisco FHS browser launcher,
 root-certificate notes and mount dependencies remain available for reference.
 There are no active LVM cutover or Ubuntu retirement commands.
 
-Keep this checkout at `/home/bchapman/.dotfiles`. All migration-tool Nix
-operations use `git+file://` inputs; ignored scratch files must never enter a
-world-readable store snapshot. Review and track intended flake changes before
-building. With Nix flakes installed, build without activation:
+Keep this checkout at `$HOME/.dotfiles` for tools that locate it automatically.
+Run checkout commands from the repository root. Migration-tool Nix operations
+use `git+file://` inputs to keep ignored scratch files out of world-readable store
+snapshots. Review and track intended flake changes before building. With Nix
+flakes installed, build without activation:
 
 ```sh
 nix build --no-link --print-out-paths \
-  'git+file:///home/bchapman/.dotfiles#homeConfigurations."bchapman@bchapman-ubnt".activationPackage'
+  "git+file://$PWD#homeConfigurations.\"bchapman@bchapman-ubnt\".activationPackage"
 ```
 
 Home Manager links active Neovim, herdr, shell, Git and retained user configs
@@ -172,12 +172,65 @@ warn on stderr but do not prevent repository syncs or nightly shutdown. Inspect
 the private `~/.local/state/system-update/report.json` for per-track outcomes;
 `--allow-inactive-drivestrike` is only a reported service-health exception.
 
+## Docker bridge forwarding on Cisco VPN
+
+The `docker-vpn-forward.service` reconciler keeps tagged IPv4 `FORWARD` rules for
+`docker0` and `br-*` above Cisco's `ciscovpn` jump while the Split Tunnel Profile
+is active. It removes its rules when the VPN disconnects, the Full Tunnel
+Profile takes over, or the service stops. It leaves other firewall rules and the
+Docker bridge carrier service alone.
+
+Preview the installation from the checkout, then run the confirmed command in an
+attended host terminal outside pibox so `sudo` can prompt:
+
+```sh
+bin/docker-vpn-forward install
+bin/docker-vpn-forward install --execute --confirm
+bin/docker-vpn-forward status
+```
+
+The installer places a root-owned standalone snapshot at
+`/usr/local/sbin/docker-vpn-forward` and a unit at
+`/etc/systemd/system/docker-vpn-forward.service`. The unit runs the snapshot under
+isolated system Python, independent of the checkout. Installation adds no
+`sudoers` rule. After reviewing and reinstalling changed code, restart the unit
+with `sudo systemctl restart docker-vpn-forward.service` if it was already
+running so the watcher loads the new snapshot.
+
+The checkout's `status` reports systemd state, tunnel interface presence, a
+route-based tunnel mode, and whether the installed files match the checkout.
+The default check does not read firewall rules. On the host, connect with the
+Split Tunnel Profile and check the live rule order:
+
+```sh
+sudo /usr/local/sbin/docker-vpn-forward status --check-iptables
+```
+
+Confirm `forward.ordered` is true and test connectivity from a container on a
+Docker bridge. After disconnecting or switching to the Full Tunnel Profile,
+check that `forward.managed_lines` is empty. The installed helper compares file
+hashes against its own embedded code; use the checkout's unprivileged `status`
+for drift against newer code.
+
+To roll back, preview removal, then confirm it from an attended host terminal:
+
+```sh
+bin/docker-vpn-forward uninstall
+bin/docker-vpn-forward uninstall --execute --confirm
+bin/docker-vpn-forward status
+```
+
+Uninstall stops and disables the service before deleting both files and
+reloading systemd. Stopping the service removes only the reconciler's tagged
+rules. Installation and removal both require `--execute --confirm`, and
+`--dry-run` overrides those flags.
+
 ## MySQL client provider
 
 Home Manager adds stable pinned `mysql84` (MySQL 8.4 LTS) without retiring any
 existing Nix utility or adding an explicit JDK. This is the full upstream package,
 including server programs such as `mysqld`; `mysql84.client` aliases the same
-derivation, not a client-only output. This is **not** a server-free store closure.
+derivation. The store closure includes server programs.
 No MySQL service or data directory is enabled, started or initialized by this
 addition. Existing Clojure/Leiningen and LibreOffice Application-Private JVMs
 remain unchanged; this does not reduce the entire closure to a single JVM.
@@ -215,14 +268,14 @@ removal. No host purge or database initialization is part of this addition.
 
 ## Guarded Ubuntu duplicate pruning
 
-Use the separate `prune-ubuntu-duplicates` command, **not** the historical
-`simplify-ubuntu-host` workflow. Building alone does not update the active profile.
+Use `prune-ubuntu-duplicates` instead of the historical `simplify-ubuntu-host`
+workflow. Building alone does not update the active profile.
 After reviewing the build and missing MySQL helper usage, the operator can install
 only the package profile as the normal user, without full Home Manager activation:
 
 ```sh
 generation=$(nix build --no-link --print-out-paths \
-  'git+file:///home/bchapman/.dotfiles#homeConfigurations."bchapman@bchapman-ubnt".activationPackage')
+  "git+file://$PWD#homeConfigurations.\"bchapman@bchapman-ubnt\".activationPackage")
 nix-env --profile "$HOME/.nix-profile" --install "$generation/home-path"
 ```
 
@@ -250,7 +303,7 @@ requires `--confirm`, and `--dry-run` wins over both. Empty installed selection
 never invokes APT purge. Previews can evaluate/build Nix but do not mutate host
 packages, alternatives or services. The command reuses the <48-hour complete
 backup, Git-filtered build, Cisco assets/CA and corporate-service gates. An
-explicitly accepted `--allow-inactive-drivestrike` is a reported **health-only**
+explicitly accepted `--allow-inactive-drivestrike` is a reported health-only
 exception, never permission to remove the agent or bypass other checks.
 
 The exact approved Ubuntu removal names are `openjdk-11-jre`,
@@ -275,7 +328,7 @@ accepted scope still needs an operator decision. A scoped source search cannot
 prove that all other project or binary launchers are independent of the name.
 
 The protected corporate/boot/desktop/system Python/graphics stack, Docker and
-Compose v2, kernels, GCC/G++/Fortran and **all other host compiler/build support**
+Compose v2, kernels, GCC/G++/Fortran and all other host compiler/build support
 remain native. Ubuntu Java17 stays for ConnectWise; existing Clojure/Leiningen
 OpenJDK21 and LibreOffice private JRE17 stay unchanged. There is no new explicit
 Nix JDK and no claim of a single JVM on disk.
@@ -293,7 +346,7 @@ APT's orphan-candidate report separately from `purge_packages`; those candidates
 require another approval and are never automatically removed here.
 
 After an actual purge, the gatekeeper requires `/usr/bin/java` to resolve to the
-retained native Java17 and report major 17. A failure is reported **after** the
+retained native Java17 and report major 17. A failure is reported after the
 purge, without hidden repair or rollback; stop and inspect manually. Also audit
 package status, active replacements, native editor/Compose v2 and corporate
 service health separately. Existing Java11 processes may still run: changing the
@@ -305,7 +358,7 @@ host execution or prove application behavior.
 
 Run `bin/daily-backup verify` first. The gatekeeper requires a report less than
 48 hours old covering both Snapshot Backup and every Browsable Sync root.
-Every command defaults to a preview; mutations require **both** `--execute
+Every command defaults to a preview; mutations require both `--execute
 --confirm`, and `--dry-run` overrides execution. Previews still evaluate/build
 Nix and query services/package simulations; they are not network-free.
 
@@ -351,7 +404,7 @@ Never run the whole gatekeeper under sudo (Home Manager and home files must
 retain the user's identity).
 
 `activate-host-bridge` installs the systemd-tmpfiles rule linking
-`/run/opengl-driver` to `/home/bchapman/.local/state/nix-opengl-driver`,
+`/run/opengl-driver` to `$HOME/.local/state/nix-opengl-driver`,
 installs managed browser extension policies from `config/chromium/extensions.json`
 into `/etc/brave/policies/managed/dotfiles-extensions.json` and
 `/etc/opt/chrome/policies/managed/dotfiles-extensions.json` (installing Harper
@@ -364,8 +417,8 @@ and Brave browser registration and user-space `External Extensions`. Native Ubun
 per-binary nixGL wrapper is needed. Back up conflicting unmanaged config files
 before switching, and log out/in to validate desktop changes.
 
-`simplify-ubuntu-host` targets an **Upgrade-Clean APT State**. The **Protected
-Host Package Guard** rejects protected `Remv`/`Purg` entries in `apt-get -s
+`simplify-ubuntu-host` targets an Upgrade-Clean APT State. The Protected Host
+Package Guard rejects protected `Remv`/`Purg` entries in `apt-get -s
 purge` and `apt-get -s autoremove --purge` output, including architecture-qualified
 names. It rechecks immediately before purging/autoremoving and also guards the
 Git downgrade. It removes retired `/usr/local` entries and Linuxbrew, all snaps,
@@ -390,8 +443,8 @@ History is flushed before each prompt, and existing prompt hooks are retained.
 There are no VCS/system widgets or width-based path shortening.
 
 LiquidPrompt and its submodule/config are retired. The prompt leaves Bash's
-normal prompt expansion enabled so Ghostty's preexec hook can run. Open a **new
-tab/shell** to switch: sourcing the new bashrc into a shell that already loaded
+normal prompt expansion enabled so Ghostty's preexec hook can run. Open a new
+tab or shell to switch: sourcing the new bashrc into a shell that already loaded
 LiquidPrompt leaves its old functions, hooks and disabled expansion in memory.
 The checkout-linked bashrc applies immediately to new shells; a normal Home
 Manager activation outside pibox removes the obsolete managed config link.
@@ -409,16 +462,16 @@ prompt. Equal point sizes across different font families did not look equal.
 GNOME's font settings and global font aliases are not changed. This uses the
 regular font package, not a Nerd Font variant or an ad-hoc download.
 
-Activate from **GNOME Terminal outside pibox**, preserving an existing unmanaged
+Activate from GNOME Terminal outside pibox, preserving an existing unmanaged
 config with a backup suffix:
 
 ```sh
-home-manager switch -b before-ghostty-font --flake 'git+file:///home/bchapman/.dotfiles#bchapman@bchapman-ubnt'
+home-manager switch -b before-ghostty-font --flake "git+file://$PWD#bchapman@bchapman-ubnt"
 ```
 
 Keep any existing backup with that suffix; choose another suffix if it already
-exists. In Ghostty, press **Ctrl+Shift+,** to reload config (or use Reload Config
-in the command palette). If a tab had manually adjusted zoom, press **Ctrl+0**
+exists. In Ghostty, press `Ctrl+Shift+,` to reload config (or use Reload Config
+in the command palette). If a tab had manually adjusted zoom, press `Ctrl+0`
 to reset to the configured size. Compare with GNOME Terminal on the same display;
 the different font and rendering engines may have different apparent sizes.
 If a running instance has cached the old font list, retry in a fresh Ghostty
@@ -438,10 +491,10 @@ override does not install a Ghostty systemd service or change autostart or
 shortcut configuration.
 The dormant NixOS configuration retains the upstream desktop entry.
 
-Activate from **GNOME Terminal outside pibox**:
+Activate from GNOME Terminal outside pibox:
 
 ```sh
-home-manager switch --flake 'git+file:///home/bchapman/.dotfiles#bchapman@bchapman-ubnt'
+home-manager switch --flake "git+file://$PWD#bchapman@bchapman-ubnt"
 ```
 
 Then select Ghostty in Ubuntu's application launcher and try its New Window
@@ -464,10 +517,10 @@ Nix applications supply their own runtime. Shell configuration, CA trust,
 shortcut dispatch and package pins are unchanged. Ghostty's normal PATH handling
 is retained. This patch does not sanitize its own URL-opening subprocesses.
 
-After building, activate as the normal user from **GNOME Terminal outside pibox**:
+After building, activate as the normal user from GNOME Terminal outside pibox:
 
 ```sh
-home-manager switch --flake 'git+file:///home/bchapman/.dotfiles#bchapman@bchapman-ubnt'
+home-manager switch --flake "git+file://$PWD#bchapman@bchapman-ubnt"
 ```
 
 Keep GNOME Terminal open, fully quit and restart Ghostty, then relaunch herdr/pibox.
@@ -483,8 +536,8 @@ patched binary. Run it without host activation using the package store path:
 ```sh
 mkdir -p tmp
 ghostty_package=$(nix build --no-link --print-out-paths \
-  'git+file:///home/bchapman/.dotfiles#homeConfigurations."bchapman@bchapman-ubnt".pkgs.ghostty')
-nix shell --inputs-from 'git+file:///home/bchapman/.dotfiles' nixpkgs#xvfb-run -c \
+  "git+file://$PWD#homeConfigurations.\"bchapman@bchapman-ubnt\".pkgs.ghostty")
+nix shell --inputs-from "git+file://$PWD" nixpkgs#xvfb-run -c \
   xvfb-run -d -f "$PWD/tmp/ghostty-xauthority" \
   env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
   python3 tests/ghostty_child_probe.py "$ghostty_package/bin/ghostty" \
@@ -496,8 +549,8 @@ upstream/package update; upgrading alone is not evidence of a fix.
 
 ## Cache cleanup and offline checks
 
-`bin/cold-archive prune-caches` previews removal of `.dotfiles/tmp` and agent-plan
-`scratch`/`repos` directories; deletion requires `--execute --confirm`.
+`bin/cold-archive prune-caches` previews removal of checkout scratch files and
+configured cache directories. Deletion requires `--execute --confirm`.
 It leaves uv caches untouched. Use `uv cache prune` separately.
 
 ```sh
