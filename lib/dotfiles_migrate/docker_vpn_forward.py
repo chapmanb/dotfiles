@@ -293,9 +293,7 @@ After=network.target
 Type=simple
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 UMask=0077
-# Create the shared iptables lock before applying the read-only mount namespace.
-ExecStartPre=+/usr/bin/touch /run/xtables.lock
-ReadWritePaths=/run/xtables.lock
+ReadWritePaths=/run
 ExecStart={HELPER_PATH} watch
 ExecStopPost={HELPER_PATH} cleanup
 Restart=always

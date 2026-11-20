@@ -457,6 +457,9 @@ class InstallStatusTests(InstallFixture):
         self.assertTrue(self.host.loaded and self.host.active and self.host.enabled)
         files = {path: stat.S_IMODE(path.stat().st_mode) for path in self.system.rglob("*") if path.is_file()}
         self.assertEqual(files, {self.helper: 0o755, self.unit: 0o644})
+        unit_text = self.unit.read_text()
+        self.assertIn("ReadWritePaths=/run\n", unit_text)
+        self.assertNotIn("/run/xtables.lock", unit_text)
 
         with patch.object(docker_vpn_forward, "ROOT_UID", os.getuid()):
             for active in (True, False):
