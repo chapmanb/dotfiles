@@ -172,13 +172,22 @@ warn on stderr but do not prevent repository syncs or nightly shutdown. Inspect
 the private `~/.local/state/system-update/report.json` for per-track outcomes;
 `--allow-inactive-drivestrike` is only a reported service-health exception.
 
-## Docker bridge forwarding on Cisco VPN
+## Docker bridge networking on Cisco VPN
 
-The `docker-vpn-forward.service` reconciler keeps tagged IPv4 `FORWARD` rules for
-`docker0` and `br-*` above Cisco's `ciscovpn` jump while the Split Tunnel Profile
-is active. It removes its rules when the VPN disconnects, the Full Tunnel
-Profile takes over, or the service stops. It leaves other firewall rules and the
-Docker bridge carrier service alone.
+`docker-vpn-forward.service` automatically reconciles IPv4 routing and firewall
+rules as Cisco Secure Client changes profiles. On the Full Tunnel Profile, it
+copies active connected routes for `docker0` and `br-*` into policy-routing table
+`219`. A rule at priority `5000` looks up that table before `main`, leaving
+Cisco's routes untouched. The service keeps tagged `INPUT` and `OUTPUT` rules
+for traffic between the host and Docker bridges and `FORWARD` rules from those
+bridges to `cscotun0`, ahead of Cisco's `ciscovpn` jumps wherever present.
+Physical Wi-Fi and Ethernet remain subject to Cisco's Full Tunnel LAN block,
+and the service does not allow forwarding between bridges.
+
+On the Split Tunnel Profile, the service keeps only the bridge-to-tunnel
+`FORWARD` rules. It removes its `INPUT` and `OUTPUT` rules and policy routing.
+Disconnecting or stopping the service removes all managed rules and routes.
+The service leaves the Docker bridge carrier service alone.
 
 Preview the installation from the checkout, then run the confirmed command in an
 attended host terminal outside pibox so `sudo` can prompt:
@@ -197,20 +206,31 @@ isolated system Python, independent of the checkout. Installation adds no
 with `sudo systemctl restart docker-vpn-forward.service` if it was already
 running so the watcher loads the new snapshot.
 
-The checkout's `status` reports systemd state, tunnel interface presence, a
-route-based tunnel mode, and whether the installed files match the checkout.
-The default check does not read firewall rules. On the host, connect with the
-Split Tunnel Profile and check the live rule order:
+Run `bin/docker-vpn-forward status` without `sudo` to check the route-based
+`tunnel.mode`, the policy rule and routes in `routing`, and whether the installed
+files match the checkout. `routing.converged` indicates whether the policy rule
+and table match what the mode requires. This check does not read firewall rules.
+
+On the host, use the privileged check to read all three IPv4 filter chains:
 
 ```sh
 sudo /usr/local/sbin/docker-vpn-forward status --check-iptables
 ```
 
-Confirm `forward.ordered` is true and test connectivity from a container on a
-Docker bridge. After disconnecting or switching to the Full Tunnel Profile,
-check that `forward.managed_lines` is empty. The installed helper compares file
-hashes against its own embedded code; use the checkout's unprivileged `status`
-for drift against newer code.
+Check both profiles and then disconnect:
+
+- On Full Tunnel, expect `tunnel.mode` to be `full-tunnel` and `routing.converged`
+  and `firewall.ordered` to be true. Check that the host can reach a local
+  container and that a container can resolve DNS and reach a VPN destination.
+- On Split Tunnel, expect no managed policy rule or routes and no managed
+  `INPUT` or `OUTPUT` rules. Check `firewall.ordered` and test container egress
+  to a VPN destination.
+- After disconnecting, expect no managed policy rule, routes, or firewall rules.
+
+`firewall` reports ordering per chain, and the top-level `forward` summary
+remains available. The installed helper compares file hashes against its own
+embedded code; use the checkout's unprivileged `status` to compare against
+newer code.
 
 To roll back, preview removal, then confirm it from an attended host terminal:
 
@@ -221,9 +241,10 @@ bin/docker-vpn-forward status
 ```
 
 Uninstall stops and disables the service before deleting both files and
-reloading systemd. Stopping the service removes only the reconciler's tagged
-rules. Installation and removal both require `--execute --confirm`, and
-`--dry-run` overrides those flags.
+reloading systemd. Stop-time cleanup removes the tagged rules, the managed
+priority `5000` lookup rule, and routes in the dedicated table `219`. It leaves
+unrelated firewall and routing state untouched. Installation and removal both
+require `--execute --confirm`, and `--dry-run` overrides those flags.
 
 ## MySQL client provider
 
