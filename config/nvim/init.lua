@@ -526,6 +526,49 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+-- INFO: encrypted file editing
+-- Use pipes instead of temp files in /tmp and keep decrypted content out of
+-- swap, backup, undo, shada, and OS clipboard.
+vim.g.GPGUsePipes = 1
+vim.pack.add({ "https://github.com/jamessan/vim-gnupg" }, { confirm = false })
+
+local encrypted_patterns = { "*.gpg", "*.asc", "*.pgp" }
+
+local function is_encrypted_name(name)
+  return name:match("%.gpg$") or name:match("%.asc$") or name:match("%.pgp$")
+end
+
+local function harden_encrypted_buffer(buf)
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].undofile = false
+  vim.opt_local.backup = false
+  vim.opt_local.writebackup = false
+  vim.opt.shada = ""
+  vim.opt.clipboard = ""
+end
+
+for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  if is_encrypted_name(vim.api.nvim_buf_get_name(buf)) then
+    harden_encrypted_buffer(buf)
+  end
+end
+
+vim.api.nvim_create_autocmd({ "BufNew", "BufNewFile", "BufEnter" }, {
+  pattern = encrypted_patterns,
+  desc = "keep decrypted gpg buffers out of swap, backup, undo, shada, and clipboard",
+  callback = function(args)
+    harden_encrypted_buffer(args.buf)
+  end,
+})
+
+vim.api.nvim_create_autocmd("User", {
+  pattern = "GnuPG",
+  desc = "reapply plaintext protections when vim-gnupg activates a buffer",
+  callback = function(args)
+    harden_encrypted_buffer(args.buf)
+  end,
+})
+
 -- INFO: keybinding helper
 vim.pack.add({ "https://github.com/folke/which-key.nvim" }, { confirm = false })
 

@@ -40,6 +40,10 @@
       "rev": "e6cdb4dc528c5dc4ca8da86e83ef4e3c84b0729c",
       "src": "https://github.com/nvim-telescope/telescope.nvim"
     },
+    "vim-gnupg": {
+      "rev": "026943e5722ba8c507ebd299522c2763a5e862e9",
+      "src": "https://github.com/jamessan/vim-gnupg"
+    },
     "which-key.nvim": {
       "rev": "3aab2147e74890957785941f0c1ad87d0a44c15a",
       "src": "https://github.com/folke/which-key.nvim"

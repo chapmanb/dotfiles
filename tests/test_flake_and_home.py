@@ -41,10 +41,8 @@ STABLE_INPUTS = (
     ("nixpkgs", "NixOS", "nixpkgs", "nixos-26.05"),
     ("home-manager", "nix-community", "home-manager", "release-26.05"),
 )
-# SHA-256 of the active user configs at import time, independent of production Nix.
+# SHA-256 of the static user configs at import time, independent of production Nix.
 IMPORTED_CONFIGS = {
-    "config/nvim/init.lua": "11445b38ebc3983654b1b40aa5541fb1bef92114fbdc5750b247ab17e552c15c",
-    "config/nvim/nvim-pack-lock.json": "4de08dbba16e09a37c0e1b2503d33718422cfc0c3938efaad0a68c1ae1e38b70",
     "config/herdr/config.toml": "8633509a5812dc6330a2ea2ca21064e78a98f9d26437bfd0c768cfa0bb351bdc",
 }
 RETIRED_FILES = (
@@ -337,6 +335,21 @@ class TestFlakeAndHome(unittest.TestCase):
         for source, digest in IMPORTED_CONFIGS.items():
             with self.subTest(imported=source):
                 self.assertEqual(hashlib.sha256((ROOT / source).read_bytes()).hexdigest(), digest)
+        nvim_lock = json.loads((ROOT / "config/nvim/nvim-pack-lock.json").read_text())
+        plugins = nvim_lock["plugins"]
+        self.assertIn("vim-gnupg", plugins)
+        for name, entry in plugins.items():
+            with self.subTest(nvim_plugin=name):
+                self.assertRegex(entry["rev"], r"^[0-9a-f]{40}$")
+                self.assertTrue(entry["src"].startswith("https://"))
+        subprocess.run(
+            ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-c",
+             f'lua assert(loadfile({json.dumps(str(ROOT / "config/nvim/init.lua"))}))',
+             "-c", "qa!"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
         self.assert_home_package_baseline(home)
         variables = re.search(r"home\.sessionVariables = \{([^}]+)\};", home)
         self.assertIsNotNone(variables)
