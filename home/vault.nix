@@ -1,6 +1,33 @@
 { config, pkgs, ... }:
 
 let
+  # Brave exports unstable LD_LIBRARY_PATH and GIO/GDK variables that break
+  # stable keepassxc-proxy's glibc RUNPATH resolution when spawned via native
+  # messaging. Wrap keepassxc-proxy to clear those variables and point the
+  # browser host manifests at the wrapper.
+  keepassxcCleanProxy = pkgs.symlinkJoin {
+    name = "keepassxc-${pkgs.keepassxc.version}-clean-proxy";
+    paths = [ pkgs.keepassxc ];
+    nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+    postBuild = ''
+      rm "$out/bin/keepassxc-proxy"
+      makeWrapper "${pkgs.keepassxc}/bin/keepassxc-proxy" "$out/bin/keepassxc-proxy" \
+        --unset LD_LIBRARY_PATH \
+        --unset GIO_EXTRA_MODULES \
+        --unset GDK_PIXBUF_MODULE_FILE \
+        --unset QT_PLUGIN_PATH
+      for manifest in \
+        etc/chromium/native-messaging-hosts/org.keepassxc.keepassxc_browser.json \
+        lib/mozilla/native-messaging-hosts/org.keepassxc.keepassxc_browser.json; do
+        if [ -e "$out/$manifest" ]; then
+          rm "$out/$manifest"
+          substitute "${pkgs.keepassxc}/$manifest" "$out/$manifest" \
+            --replace-fail "${pkgs.keepassxc}" "$out"
+        fi
+      done
+    '';
+    meta = removeAttrs pkgs.keepassxc.meta [ "outputsToInstall" ];
+  };
   keepassxc = config.programs.keepassxc.package;
   keepassxcBin = "${keepassxc}/bin/keepassxc";
   vaultService = pkgs.runCommand "vault-service" { } ''
@@ -13,6 +40,7 @@ let
 in {
   programs.keepassxc = {
     enable = true;
+    package = keepassxcCleanProxy;
     # vault-prepare maintains the writable INI so KeePassXC can save preferences.
     settings = { };
   };

@@ -209,7 +209,12 @@ class TestVaultHomeAndBrowser(unittest.TestCase):
             files = c.xdg.configFile;
             braveHosts = "${c.xdg.configHome}/BraveSoftware/Brave-Browser/NativeMessagingHosts";
           in {
-            keepassxc = toString h.pkgs.keepassxc;
+            keepassxc = toString c.programs.keepassxc.package;
+            unstableLibs = [
+              "${h.pkgs.unstable.glib.out}/lib"
+              "${h.pkgs.unstable.curl.out}/lib"
+              "${h.pkgs.unstable.dconf.lib}/lib/gio/modules"
+            ];
             enabled = c.programs.keepassxc.enable;
             managedIni = files ? "keepassxc/keepassxc.ini";
             bravePackages = map toString c.programs.brave.nativeMessagingHosts;
@@ -235,6 +240,34 @@ class TestVaultHomeAndBrowser(unittest.TestCase):
             self.evaluated["chromeSource"],
             f"{keepassxc}{manifest_dir}/org.keepassxc.keepassxc_browser.json",
         )
+
+    def test_keepassxc_proxy_sanitizes_inherited_browser_environment(self):
+        built = subprocess.run(
+            [
+                "nix", "build", "--offline", "--no-link", "--print-out-paths", "--impure", "--expr",
+                (f'let f = builtins.getFlake ("path:" + {json.dumps(str(ROOT))}); '
+                 'in f.homeConfigurations."bchapman@bchapman-ubnt".config.programs.keepassxc.package'),
+            ],
+            check=True, capture_output=True, text=True, cwd=ROOT,
+        )
+        package = Path(built.stdout.strip())
+        manifest = json.loads(
+            (package / "etc/chromium/native-messaging-hosts/org.keepassxc.keepassxc_browser.json").read_text()
+        )
+        proxy = str(package / "bin/keepassxc-proxy")
+        self.assertEqual(manifest["path"], proxy)
+
+        glib_lib, curl_lib, gio_modules = self.evaluated["unstableLibs"]
+        polluted_env = {
+            **os.environ,
+            "LD_LIBRARY_PATH": f"{glib_lib}:{curl_lib}",
+            "GIO_EXTRA_MODULES": gio_modules,
+        }
+        result = subprocess.run(
+            [proxy, "--version"],
+            env=polluted_env, capture_output=True, text=True, check=False, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_gnome_autostarts_the_packaged_keepassxc(self):
         entry = configparser.ConfigParser(interpolation=None)
