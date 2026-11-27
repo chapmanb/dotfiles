@@ -18,6 +18,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from dotfiles_migrate.daily_backup import main
@@ -32,8 +33,8 @@ LEGACY = "gdrive:bchapman-ubnt-backup"
 ROOTS = ("personal", "Documents")
 GINKGO = ("ginkgo/analyses", "ginkgo/methods", "ginkgo/notes")
 SNAPSHOT_PATHS = (
-    ".dotfiles", ".ssh", ".gnupg", ".password-store", ".aws", ".kube", ".vpn",
-    ".snowflake", ".dbt", ".pypirc", ".bashrc.local", ".bashrc.ginkgo", "secrets.env",
+    ".dotfiles", ".ssh", ".gnupg", ".password-store", ".keepass", ".aws", ".kube",
+    ".vpn", ".snowflake", ".dbt", ".pypirc", ".bashrc.local", ".bashrc.ginkgo", "secrets.env",
     "todo.txt", "notes.txt", ".spacemacs.env", ".agents", ".claude",
     ".claude.json", ".codex", ".pi/agent", ".gemini", ".config/herdr", ".config/nvim",
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
@@ -228,7 +229,7 @@ class OfflineRunner:
             raise AssertionError("restic rclone config missing")
 
 
-class TestDailyBackup(unittest.TestCase):
+class DailyBackupTestCase(unittest.TestCase):
     def setUp(self):
         scratch = Path(__file__).resolve().parents[1] / "tmp"
         scratch.mkdir(exist_ok=True)
@@ -284,6 +285,8 @@ class TestDailyBackup(unittest.TestCase):
     def rclone_calls(self, operation):
         return [call for call in self.runner.calls if call[0] == "rclone" and call[3] == operation]
 
+
+class TestDailyBackup(DailyBackupTestCase):
     def test_stage_protected_creates_verified_archive_and_enforces_ownership_invariants(self):
         self.state.mkdir(mode=0o700)
         helper = self.file(self.system / "usr/local/sbin/dotfiles-backup-stage")

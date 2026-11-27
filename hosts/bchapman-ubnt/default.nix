@@ -7,6 +7,10 @@ in {
 
   networking.hostName = "bchapman-ubnt";
   networking.networkmanager.enable = true;
+  networking.firewall = {
+    allowedTCPPorts = [ 22000 ];
+    allowedUDPPorts = [ 22000 21027 ];
+  };
   time.timeZone = "America/New_York";
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   system.stateVersion = "24.11";

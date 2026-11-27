@@ -3,6 +3,7 @@
 import contextlib
 from datetime import datetime, timedelta, timezone
 import errno
+from functools import cache
 import io
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ import unittest
 from unittest.mock import patch
 import shutil
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from dotfiles_migrate import gatekeeper
 from dotfiles_migrate.gatekeeper import main
@@ -29,7 +31,7 @@ CERTIFICATES = (
 )
 WORKSPACES = (
     "ginkgo", "personal", "Documents", ".dotfiles", ".ssh", ".gnupg",
-    ".password-store", ".aws", ".kube", ".vpn", ".snowflake", ".dbt",
+    ".password-store", ".keepass", ".aws", ".kube", ".vpn", ".snowflake", ".dbt",
     ".pi", ".claude", ".codex", ".agents", ".gemini",
 )
 BROWSABLE = ("personal", "Documents")
@@ -39,6 +41,18 @@ MYSQL_CLIENT_BINARIES = (
 )
 ASSETS = ("bin/vpnagentd", "bin/vpn", "bin/vpnui", "bin/acwebhelper",
           "vpn/profile/ginkgo-corp-profile.xml", "AnyConnectLocalPolicy.xml")
+
+
+@cache
+def evaluate_nixos_config(option, *eval_args):
+    result = subprocess.run(
+        ["nix", "eval", "--offline", "--json",
+         f"path:{ROOT}#nixosConfigurations.bchapman-ubnt.config.{option}", *eval_args],
+        check=False, capture_output=True, text=True, cwd=ROOT,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+    return json.loads(result.stdout)
 
 
 class OfflineRunner:
@@ -179,7 +193,7 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         self.assertIn('test -x "$out/usr/bin/xdg-open"', vpn)
         self.assertIn("/opt/.cisco/certificates/ca", vpn)
 
-    def test_cisco_vpn_module_and_workspace_bind_mounts(self):
+    def test_cisco_vpn_module(self):
         vpn = (ROOT / "hosts/bchapman-ubnt/cisco-vpn.nix").read_text()
         for declaration in (
             'boot.kernelModules = [ "tun" ];', "pkgs.buildFHSEnv", "Cisco Secure Client 5.1",
@@ -195,14 +209,22 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
             with self.subTest(declaration=declaration):
                 self.assertIn(declaration, vpn)
         self.assertNotRegex(vpn, r"(?m)^\s*requiresMountsFor\s*=")
-        mounts = (ROOT / "hosts/bchapman-ubnt/bind-mounts.nix").read_text()
-        directories = re.search(r"directories = \[(.*?)\];", mounts, re.S).group(1)
-        self.assertEqual(set(re.findall(r'"([^"]+)"', directories)), set(WORKSPACES))
-        self.assertIn('"/home/bchapman/${dir}"', mounts)
-        self.assertIn('"/mnt/ubuntu/home/bchapman/${baseNameOf target}"', mounts)
-        self.assertIn('fsType = "none";', mounts)
-        self.assertIn('"bind" "x-systemd.requires-mounts-for=/mnt/ubuntu"', mounts)
-        self.assertIn('depends = [ "/mnt/ubuntu" ];', mounts)
+
+    def test_shared_workspace_mounts_use_ubuntu(self):
+        home = "/home/bchapman/"
+        mounts = {
+            path.removeprefix(home): mount
+            for path, mount in evaluate_nixos_config("fileSystems").items()
+            if path.startswith(home)
+        }
+        self.assertEqual(set(mounts), set(WORKSPACES))
+        for workspace, mount in mounts.items():
+            with self.subTest(workspace=workspace):
+                self.assertEqual(mount["device"], f"/mnt/ubuntu{home}{workspace}")
+                self.assertEqual(mount["fsType"], "none")
+                self.assertIn("bind", mount["options"])
+                self.assertIn("x-systemd.requires-mounts-for=/mnt/ubuntu", mount["options"])
+                self.assertIn("/mnt/ubuntu", mount["depends"])
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="test-gatekeeper-")

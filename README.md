@@ -90,6 +90,74 @@ stopped. Keep directories at `0700` and credentials and secret key at `0600`,
 with no symlinks, then start `linkding.service`. Restore the original key and
 credentials together to retain browser sessions and extension pairing.
 
+## Local password Vault
+
+The Vault is a `.kdbx` file under `~/.keepass`. Daily backup includes that
+folder in encrypted Restic snapshots and excludes it from browsable cloud sync.
+The CLI Password Store (`pass`) and GNOME Keyring stay separate.
+
+### Phase 1: Activate KeePassXC and Syncthing
+
+Activate Home Manager as shown above. Leave Bitwarden installed alongside
+KeePassXC-Browser until the cutover checks pass. Check the user services with
+`systemctl --user status syncthing.service syncthing-init.service`. The
+`vault-syncthing-folder.service` oneshot registers `keepass-vault` after init;
+use `journalctl --user -u vault-syncthing-folder.service` to diagnose failures.
+The folder syncs both ways and keeps up to 10 previous versions of files it
+receives from the other device.
+
+### Phase 2: Import, pair, and verify
+
+1. Export your Bitwarden data as encrypted `.json` and choose `Password protected`,
+   not `Account restricted`. Keep the export in a private directory outside
+   `~/.keepass` and outside browsable cloud sync. In KeePassXC, open
+   `Database -> Import…` and choose `Bitwarden (.json)`. Enter the export password,
+   review the preview, and choose to import into a new Vault.
+2. In the new Vault's encryption settings, select KDBX 4 with Argon2id. Use a
+   single high-entropy Master Key passphrase, with no key file. Save as
+   `~/.keepass/personal.kdbx`. Keep the Master Key recoverable separately from
+   the Vault.
+3. Install Syncthing-Fork and KeePassDX on Android. Put both devices on the
+   same trusted Wi-Fi. Open `http://127.0.0.1:8384` on the workstation, not
+   on the phone. Set a GUI username and password and keep the GUI on loopback.
+   Restrict Syncthing-Fork to trusted Wi-Fi and disable its global discovery,
+   relays, and NAT traversal. Exchange device IDs in the two Syncthing apps,
+   accept each peer, then edit `keepass-vault` on the workstation and share it
+   with the phone. Accept the folder on Android as Send & Receive, choosing a
+   local directory both Android apps can access. Do not open the GUI port in the
+   firewall. If Ubuntu filters incoming LAN traffic, allow `22000/tcp`,
+   `22000/udp`, and `21027/udp` on the trusted LAN.
+4. Wait for Syncthing to show the folder as up to date, then open the synced
+   `personal.kdbx` in KeePassDX using the Android file picker and unlock it with
+   the same Master Key. Check that it opens offline. Make and sync a test edit
+   from each device, waiting for sync before editing on the other. A full-tunnel
+   VPN can block LAN sync; the local copies still work offline.
+5. Unlock the Vault in KeePassXC and connect KeePassXC-Browser in Brave and
+   Chrome. Test browser and Android autofill, logins, and TOTP codes. Test every
+   critical passkey by signing in to its site: some Bitwarden passkeys with
+   non-UUID credential IDs may not import correctly. Keep Bitwarden available
+   until the checks pass or you have re-enrolled affected passkeys and verified
+   the replacements.
+
+### Resolve sync conflicts
+
+If Syncthing creates a `.sync-conflict` copy, pause the folder on both devices
+and close the Vault on Android. Keep private backup copies of the main `.kdbx`
+and the conflict file. Open the main Vault in KeePassXC, choose
+`Database -> Merge from database`, select the conflict file, and unlock it.
+Review affected entries and their history, then save the main Vault. Remove
+only the conflict copy from the synced folder once the merge is verified.
+Resume sync and reopen the updated main Vault on Android after it is up to date.
+
+### Phase 3: Retire Bitwarden
+
+After the cutover checks pass and a verified encrypted snapshot includes the
+Vault, move the Bitwarden entry from `extensions` to `blocked` in
+`config/chromium/extensions.json`. Reapply Home Manager and the Ubuntu managed
+browser policies as described above, then verify the browsers removed Bitwarden
+and KeePassXC-Browser still works before retiring the Bitwarden account and
+removing the temporary export.
+
 ## Host recovery in Snapshot Backup
 
 Install both root helpers with `bin/daily-backup install-root-helper` (preview),

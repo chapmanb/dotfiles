@@ -105,7 +105,7 @@ let
     meta.mainProgram = "openshell";
   };
 in {
-  imports = [ ./bookmarks.nix ];
+  imports = [ ./bookmarks.nix ./vault.nix ];
 
   home.username = "bchapman";
   home.homeDirectory = "/home/bchapman";

@@ -30,8 +30,8 @@ LEGACY_REMOTE = "gdrive:bchapman-ubnt-backup"
 BROWSABLE_ROOTS = ("personal", "Documents")
 GINKGO_ROOTS = ("ginkgo/analyses", "ginkgo/methods", "ginkgo/notes")
 SNAPSHOT_ROOTS = (
-    ".dotfiles", ".ssh", ".gnupg", ".password-store", ".aws", ".kube", ".vpn",
-    ".snowflake", ".dbt", ".pypirc", ".bashrc.local", ".bashrc.ginkgo", "secrets.env",
+    ".dotfiles", ".ssh", ".gnupg", ".password-store", ".keepass", ".aws", ".kube",
+    ".vpn", ".snowflake", ".dbt", ".pypirc", ".bashrc.local", ".bashrc.ginkgo", "secrets.env",
     "todo.txt", "notes.txt", ".spacemacs.env", ".agents", ".claude",
     ".claude.json", ".codex", ".pi/agent", ".gemini", ".config/herdr", ".config/nvim",
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
