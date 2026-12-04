@@ -666,57 +666,59 @@ class TestFlakeAndHome(unittest.TestCase):
         self.assertTrue((ROOT / ".gitmodules").is_file())
         self.assertTrue((ROOT / "dotbot").is_dir())
 
+    def _nightly_maintenance_env(self, root):
+        home = root / "home"
+        for repo in ("acs-mirror", "ginkgo-software-mirror", "acs-scheduler"):
+            (home / "ginkgo/code" / repo).mkdir(parents=True)
+
+        for path, body in (
+            ("home/.dotfiles/bin/daily-backup", 'echo "daily-backup $*" >> "$CALL_LOG"\n'
+             'if [ "${FAIL_MAINTENANCE:-0}" = "1" ]; then exit 1; fi\n'),
+            ("home/.dotfiles/bin/system-update", 'echo "system-update $*" >> "$CALL_LOG"\n'
+             'if [ "${FAIL_MAINTENANCE:-0}" = "1" ]; then exit 1; fi\n'),
+            ("home/.local/bin/catalyst-sync", 'echo "catalyst-sync $*" >> "$CALL_LOG"\n'
+             'printf "%s\\n" "$PATH" > "$HOME/catalyst-path"\n'
+             'if [ "${FAIL_CATALYST:-0}" = "1" ]; then exit 1; fi\n'),
+            ("bin/npx", 'echo "npx $*" >> "$CALL_LOG"\n'
+             'if [ "${FAIL_NPX:-0}" = "1" ]; then exit 1; fi\n'),
+            ("bin/uv", 'echo "uv $*" >> "$CALL_LOG"\n'
+             'printf "%s\\n" "$PATH" >> "$HOME/mirror-paths"\n'
+             'if [ "${FAIL_UV:-0}" = "1" ]; then exit 1; fi\n'),
+            ("bin/git", 'echo "git $*" >> "$CALL_LOG"\n'
+             'if [ "${FAIL_GIT:-0}" = "1" ]; then exit 1; fi\n'),
+            ("bin/date", 'echo "${FAKE_HOUR:-22}"\n'),
+            ("bin/systemctl", 'echo "systemctl $*" >> "$CALL_LOG"\n'),
+            ("bin/dbus-send", 'echo "dbus-send $*" >> "$CALL_LOG"\n'),
+        ):
+            stub = root / path
+            stub.parent.mkdir(parents=True, exist_ok=True)
+            stub.write_text("#!/usr/bin/env bash\n" + body)
+            stub.chmod(0o755)
+
+        return {
+            "HOME": str(home),
+            "PATH": f"{root / 'bin'}:/usr/bin:/bin",
+            "CALL_LOG": str(root / "calls.log"),
+        }
+
     def test_nightly_maintenance_verifies_backup_and_runs_system_update(self):
         script = ROOT / "bin/nightly-maintenance"
         subprocess.run(["bash", "-n", str(script)], check=True)
         with tempfile.TemporaryDirectory(prefix="test-nightly-maintenance-") as temporary:
-            root = Path(temporary)
-            home = root / "home"
-            (home / "ginkgo/code/acs-mirror").mkdir(parents=True)
-            (home / "ginkgo/code/ginkgo-software-mirror").mkdir(parents=True)
-            (home / "ginkgo/code/acs-scheduler").mkdir(parents=True)
-            bindir = root / "bin"
-            bindir.mkdir()
-            log = root / "calls.log"
-            dotfiles_bin = home / ".dotfiles/bin"
-            dotfiles_bin.mkdir(parents=True)
-            for name in ("daily-backup", "system-update"):
-                stub = dotfiles_bin / name
-                stub.write_text('#!/usr/bin/env bash\n'
-                                f'echo "{name} $*" >> "$CALL_LOG"\n'
-                                'if [ "${FAIL_MAINTENANCE:-0}" = "1" ]; then exit 1; fi\n')
-                stub.chmod(0o755)
-
-            for name, body in (
-                ("npx", 'echo "npx $*" >> "$CALL_LOG"\n'
-                        'if [ "${FAIL_NPX:-0}" = "1" ]; then exit 1; fi\n'),
-                ("uv", 'echo "uv $*" >> "$CALL_LOG"\n'
-                       'if [ "${FAIL_UV:-0}" = "1" ]; then exit 1; fi\n'),
-                ("git", 'echo "git $*" >> "$CALL_LOG"\n'
-                        'if [ "${FAIL_GIT:-0}" = "1" ]; then exit 1; fi\n'),
-                ("date", 'echo "${FAKE_HOUR:-22}"\n'),
-                ("systemctl", 'echo "systemctl $*" >> "$CALL_LOG"\n'),
-                ("dbus-send", 'echo "dbus-send $*" >> "$CALL_LOG"\n'),
-            ):
-                stub = bindir / name
-                stub.write_text("#!/usr/bin/env bash\n" + body)
-                stub.chmod(0o755)
-
-            base_env = {
-                "HOME": str(home),
-                "PATH": f"{bindir}:/usr/bin:/bin",
-                "CALL_LOG": str(log),
-            }
+            base_env = self._nightly_maintenance_env(Path(temporary))
+            log = Path(base_env["CALL_LOG"])
 
             # Off-VPN failure in acs-mirror check skips update/sync, still attempts git pull and powers off at 22:00.
             result = subprocess.run(
                 [str(script)],
-                env={**base_env, "FAIL_NPX": "1", "FAIL_UV": "1", "FAIL_GIT": "1", "FAIL_MAINTENANCE": "1", "FAKE_HOUR": "22"},
+                env={**base_env, "FAIL_NPX": "1", "FAIL_CATALYST": "1", "FAIL_UV": "1",
+                     "FAIL_GIT": "1", "FAIL_MAINTENANCE": "1", "FAKE_HOUR": "22"},
                 check=True, text=True, capture_output=True,
             )
             self.assertIn("backup verification failed", result.stderr)
             self.assertIn("system update failed", result.stderr)
             self.assertIn("agent skills update failed", result.stderr)
+            self.assertIn("catalyst-sync failed", result.stderr)
             self.assertIn("acs-mirror sync failed", result.stderr)
             self.assertIn("ginkgo-software-mirror sync failed", result.stderr)
             self.assertIn("acs-scheduler pull failed", result.stderr)
@@ -726,6 +728,7 @@ class TestFlakeAndHome(unittest.TestCase):
                     "daily-backup verify",
                     "system-update run --execute --confirm --nightly --allow-inactive-drivestrike",
                     "npx --yes skills update -g -y",
+                    "catalyst-sync --all",
                     "uv run acs-mirror check",
                     "uv run ginkgo-mirror check",
                     "git pull origin master",
@@ -746,6 +749,7 @@ class TestFlakeAndHome(unittest.TestCase):
                     "daily-backup verify",
                     "system-update run --execute --confirm --nightly --allow-inactive-drivestrike",
                     "npx --yes skills update -g -y",
+                    "catalyst-sync --all",
                     "uv run acs-mirror check",
                     "uv run acs-mirror update",
                     "uv run acs-mirror sync",
@@ -756,42 +760,62 @@ class TestFlakeAndHome(unittest.TestCase):
                 ],
             )
 
+    def test_nightly_maintenance_runs_catalyst_sync_with_trailing_local_bin(self):
+        script = ROOT / "bin/nightly-maintenance"
+        for scenario in ("minimal PATH", "local bin present", "non-zero exit", "missing", "non-executable"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                env = self._nightly_maintenance_env(root)
+                home = Path(env["HOME"])
+                local_bin = home / ".local/bin"
+                catalyst = local_bin / "catalyst-sync"
+                shadow = root / "bin/catalyst-sync"
+                shadow.write_text('#!/usr/bin/env bash\necho "unexpected catalyst-sync" >> "$CALL_LOG"\n')
+                shadow.chmod(0o755)
+
+                daytime = scenario in ("minimal PATH", "local bin present")
+                catalyst_executable = scenario not in ("missing", "non-executable")
+                env["FAKE_HOUR"] = "10" if daytime else "22"
+                if scenario == "local bin present":
+                    env["PATH"] = f"{root / 'bin'}:{local_bin}:/usr/bin:/bin"
+                    expected_catalyst_path = env["PATH"]
+                else:
+                    expected_catalyst_path = f'{env["PATH"]}:{local_bin}'
+                if scenario == "non-zero exit":
+                    env["FAIL_CATALYST"] = "1"
+                elif scenario == "missing":
+                    catalyst.unlink()
+                elif scenario == "non-executable":
+                    catalyst.chmod(0o644)
+
+                result = subprocess.run([str(script), "run"], env=env, check=True,
+                                        text=True, capture_output=True)
+                expected_calls = ["npx --yes skills update -g -y"]
+                if catalyst_executable:
+                    expected_calls.append("catalyst-sync --all")
+                mirror_calls = [f"uv run {mirror} {step}"
+                                for mirror in ("acs-mirror", "ginkgo-mirror")
+                                for step in ("check", "update", "sync")]
+                expected_calls.extend(mirror_calls)
+                expected_calls.append("git pull origin master")
+                if not daytime:
+                    expected_calls.append("systemctl poweroff -i")
+                self.assertEqual(Path(env["CALL_LOG"]).read_text().splitlines()[2:], expected_calls)
+                if catalyst_executable:
+                    self.assertEqual((home / "catalyst-path").read_text().splitlines(),
+                                     [expected_catalyst_path])
+                self.assertEqual((home / "mirror-paths").read_text().splitlines(),
+                                 [env["PATH"]] * len(mirror_calls))
+                if daytime:
+                    self.assertNotIn("catalyst-sync failed", result.stderr)
+                else:
+                    self.assertIn("catalyst-sync failed", result.stderr)
+
     def test_nightly_maintenance_can_disable_and_reenable_shutdown(self):
         script = ROOT / "bin/nightly-maintenance"
         with tempfile.TemporaryDirectory(prefix="test-nightly-shutdown-toggle-") as temporary:
-            root = Path(temporary)
-            home = root / "home"
-            (home / "ginkgo/code/acs-mirror").mkdir(parents=True)
-            (home / "ginkgo/code/ginkgo-software-mirror").mkdir(parents=True)
-            (home / "ginkgo/code/acs-scheduler").mkdir(parents=True)
-            bindir = root / "bin"
-            bindir.mkdir()
-            log = root / "calls.log"
-            dotfiles_bin = home / ".dotfiles/bin"
-            dotfiles_bin.mkdir(parents=True)
-            for name in ("daily-backup", "system-update"):
-                stub = dotfiles_bin / name
-                stub.write_text('#!/usr/bin/env bash\n'
-                                f'echo "{name} $*" >> "$CALL_LOG"\n')
-                stub.chmod(0o755)
-
-            for name, body in (
-                ("npx", 'echo "npx $*" >> "$CALL_LOG"\n'),
-                ("uv", 'echo "uv $*" >> "$CALL_LOG"\n'),
-                ("git", 'echo "git $*" >> "$CALL_LOG"\n'),
-                ("date", 'echo "22"\n'),
-                ("systemctl", 'echo "systemctl $*" >> "$CALL_LOG"\n'),
-                ("dbus-send", 'echo "dbus-send $*" >> "$CALL_LOG"\n'),
-            ):
-                stub = bindir / name
-                stub.write_text("#!/usr/bin/env bash\n" + body)
-                stub.chmod(0o755)
-
-            base_env = {
-                "HOME": str(home),
-                "PATH": f"{bindir}:/usr/bin:/bin",
-                "CALL_LOG": str(log),
-            }
+            base_env = self._nightly_maintenance_env(Path(temporary))
+            log = Path(base_env["CALL_LOG"])
 
             initial_status = subprocess.run(
                 [str(script), "status"],
@@ -818,9 +842,11 @@ class TestFlakeAndHome(unittest.TestCase):
                 env=base_env,
                 check=True, text=True, capture_output=True,
             )
-            self.assertNotIn("systemctl poweroff -i", log.read_text().splitlines())
-            self.assertIn("daily-backup verify", log.read_text().splitlines())
-            self.assertIn("git pull origin master", log.read_text().splitlines())
+            calls = log.read_text().splitlines()
+            self.assertNotIn("systemctl poweroff -i", calls)
+            self.assertIn("daily-backup verify", calls)
+            self.assertIn("catalyst-sync --all", calls)
+            self.assertIn("git pull origin master", calls)
 
             # Re-enabling shutdown restores poweroff during the nightly window.
             log.unlink()
