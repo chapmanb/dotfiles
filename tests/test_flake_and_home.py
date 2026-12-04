@@ -320,18 +320,24 @@ class TestFlakeAndHome(unittest.TestCase):
             ".tmux.conf": "tmux.conf",
             ".vimrc": "vimrc",
             ".config/pip/pip.conf": "pip.conf",
+            ".config/uv/uv.toml": "config/uv/uv.toml",
             ".config/msmtp/config": "msmtprc",
             ".config/nvim/init.lua": "config/nvim/init.lua",
             ".config/nvim/nvim-pack-lock.json": "config/nvim/nvim-pack-lock.json",
             ".config/herdr/config.toml": "config/herdr/config.toml",
         }
+        declared_links = dict(re.findall(
+            r'^\s*"([^"]+)"\.source\s*=\s*config\.lib\.file\.mkOutOfStoreSymlink\s+'
+            r'"\$\{dotfiles\}(?:/([^"]+))?"\s*;',
+            home, re.MULTILINE,
+        ))
         for destination, source in links.items():
             with self.subTest(destination=destination):
+                self.assertEqual(declared_links.get(destination), source)
                 self.assertTrue((ROOT / source).is_file())
-                self.assertIn(
-                    f'"{destination}".source = config.lib.file.mkOutOfStoreSymlink "${{dotfiles}}/{source}";',
-                    home,
-                )
+        for destination, source in declared_links.items():
+            with self.subTest(destination=destination):
+                self.assertTrue((ROOT / source).exists(), source)
         for source, digest in IMPORTED_CONFIGS.items():
             with self.subTest(imported=source):
                 self.assertEqual(hashlib.sha256((ROOT / source).read_bytes()).hexdigest(), digest)
@@ -342,21 +348,33 @@ class TestFlakeAndHome(unittest.TestCase):
             with self.subTest(nvim_plugin=name):
                 self.assertRegex(entry["rev"], r"^[0-9a-f]{40}$")
                 self.assertTrue(entry["src"].startswith("https://"))
-        subprocess.run(
-            ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-c",
-             f'lua assert(loadfile({json.dumps(str(ROOT / "config/nvim/init.lua"))}))',
-             "-c", "qa!"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        scratch = ROOT / "tmp"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="nvim-", dir=scratch) as temporary:
+            work = Path(temporary)
+            runtime = work / "runtime"
+            runtime.mkdir(mode=0o700)
+            subprocess.run(
+                ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "-c",
+                 f'lua assert(loadfile({json.dumps(str(ROOT / "config/nvim/init.lua"))}))',
+                 "-c", "qa!"],
+                cwd=work,
+                env={
+                    **os.environ,
+                    "NVIM_LOG_FILE": str(work / "nvim.log"),
+                    "XDG_STATE_HOME": str(work / "state"),
+                    "XDG_RUNTIME_DIR": str(runtime),
+                },
+                check=True,
+                capture_output=True,
+                text=True,
+            )
         self.assert_home_package_baseline(home)
         variables = re.search(r"home\.sessionVariables = \{([^}]+)\};", home)
         self.assertIsNotNone(variables)
         for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
                      "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"):
             self.assertIn(f'{name} = "/etc/ssl/certs/ca-certificates.crt";', variables.group(1))
-        self.assertIn('UV_PYTHON_PREFERENCE = "system";', variables.group(1))
         self.assertNotIn("LD_LIBRARY_PATH", variables.group(1))
         self.assertIn('home.username = "bchapman";', home)
         self.assertIn('home.homeDirectory = "/home/bchapman";', home)
@@ -453,7 +471,6 @@ class TestFlakeAndHome(unittest.TestCase):
         self.assertIsNotNone(uv_wrapper, "uv must prefer Nix Python runtimes with prebuilt wheel support")
         for token in (
             "paths = [ pkgs.uv ];",
-            "--set-default UV_PYTHON_PREFERENCE system",
             '--prefix PATH : "${config.home.profileDirectory}/libexec/uv-python:${python314}/bin"',
         ):
             with self.subTest(uv=token):

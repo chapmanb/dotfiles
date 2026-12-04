@@ -1,0 +1,7 @@
+keyring-provider = "subprocess"
+python-preference = "system"
+
+[[index]]
+name = "ginkgo-artifact-registry"
+url = "https://oauth2accesstoken@us-central1-python.pkg.dev/ginkgo-artifact-registry-6qi/pypi/simple/"
+default = true

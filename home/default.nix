@@ -44,9 +44,9 @@ let
   python313 = wrapManylinuxPython pkgs.python313;
   python312 = wrapManylinuxPython pkgs.python312;
   python311 = wrapManylinuxPython pkgs.python311;
-  # Prefer Nix interpreters over downloaded uv runtimes, and place Python 3.14
-  # ahead of bleeding-edge 3.15 when projects omit .python-version so locked
-  # native wheels resolve without falling back to source builds.
+  # uv.toml sets python-preference = "system" so --managed-python can override it.
+  # The wrapper puts Python 3.14 ahead of 3.15 on PATH so projects without
+  # .python-version can use prebuilt wheels instead of building from source.
   uv = pkgs.symlinkJoin {
     name = "uv-${pkgs.uv.version}-nix-python";
     paths = [ pkgs.uv ];
@@ -58,7 +58,6 @@ let
       for tool in uv uvx; do
         rm "$out/bin/$tool"
         makeWrapper "${pkgs.uv}/bin/$tool" "$out/bin/$tool" \
-          --set-default UV_PYTHON_PREFERENCE system \
           --prefix PATH : "${config.home.profileDirectory}/libexec/uv-python:${python314}/bin"
       done
     '';
@@ -138,6 +137,7 @@ in {
     ".tmux.conf".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/tmux.conf";
     ".vimrc".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/vimrc";
     ".config/pip/pip.conf".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/pip.conf";
+    ".config/uv/uv.toml".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/uv/uv.toml";
     ".config/msmtp/config".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/msmtprc";
     ".config/nvim/init.lua".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/nvim/init.lua";
     ".config/nvim/nvim-pack-lock.json".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/config/nvim/nvim-pack-lock.json";
@@ -158,7 +158,6 @@ in {
     CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
     NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
     GIT_SSL_CAINFO = "/etc/ssl/certs/ca-certificates.crt";
-    UV_PYTHON_PREFERENCE = "system";
   };
 
   systemd.user.services.dotfiles-daily-backup = {
