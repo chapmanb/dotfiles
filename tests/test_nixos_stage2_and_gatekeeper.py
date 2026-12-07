@@ -35,6 +35,12 @@ WORKSPACES = (
     ".pi", ".claude", ".codex", ".agents", ".gemini",
 )
 BROWSABLE = ("personal", "Documents")
+RELOCATED_SCRIPTS = ("gws", "fix_docker_vpn.sh", "fix_docker_vpn_chris.sh")
+PRESERVED_LAUNCHERS = (
+    "claude", "codex", "herdr", "pibox", "nori-auth", "skills-curl", "skills-curl.ps1",
+    "catalyst-agent-hook-runner", "catalyst-agent-skills-auth", "keyring", "poetry",
+    "agent-factory", "ginkgo-skills-warehouse", "python3.12", *RELOCATED_SCRIPTS,
+)
 MYSQL_CLIENT_BINARIES = (
     "mysql", "mysqladmin", "mysqlcheck", "mysqldump", "mysqlimport",
     "mysqlshow", "mysqlslap", "mysql_config_editor", "mysqldumpslow",
@@ -490,12 +496,26 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         self.report.unlink()
         self.assertEqual(self.invoke("preflight-ubuntu")[0], 1)
 
+    def test_clean_user_space_preserves_agent_factory_and_warehouse_launchers(self):
+        local_bin = self.home / ".local/bin"
+        launchers = (
+            ("agent-factory", "old-pip38", "#!/usr/bin/python3.8\n"),
+            ("ginkgo-skills-warehouse", "old-pip310", "#!/usr/bin/python3.10\n"),
+        )
+        for managed, stale, shebang in launchers:
+            self.make_file(local_bin / managed, shebang)
+            self.make_file(local_bin / stale, shebang)
+
+        code, _, errors = self.invoke("clean-user-space", "--execute", "--confirm")
+
+        self.assertEqual(code, 0, errors)
+        for managed, stale, shebang in launchers:
+            with self.subTest(launcher=managed):
+                self.assertFalse((local_bin / stale).exists())
+                self.assertTrue((local_bin / managed).is_file())
+                self.assertEqual((local_bin / managed).read_text(), shebang)
+
     def test_clean_user_space_reclaims_legacy_dirs_and_preserves_active_launchers(self):
-        self.assertEqual(gatekeeper.PRESERVED_LAUNCHERS, {
-            "claude", "codex", "herdr", "pibox", "nori-auth", "skills-curl", "skills-curl.ps1",
-            "catalyst-agent-hook-runner", "catalyst-agent-skills-auth", "keyring", "poetry",
-            "gws", "fix_docker_vpn.sh", "fix_docker_vpn_chris.sh", "python3.12",
-        })
         retired = [self.home / path for path in (
             ".nvm.retired", "install", ".local/lib/python3.8", ".local/opt/wezterm",
             ".dotfiles/tmp/cisco-vm/runtime",
@@ -505,8 +525,9 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         disk = self.make_file(self.home / ".dotfiles/tmp/cisco-vm/cisco-probe.qcow2")
         retained = self.make_file(self.home / ".dotfiles/tmp/cisco-vm/notes")
         local_bin = self.home / ".local/bin"
-        for name in gatekeeper.PRESERVED_LAUNCHERS - set(gatekeeper.RELOCATED_SCRIPTS):
-            self.make_file(local_bin / name, "#!/usr/bin/python3.8\nactive launcher\n")
+        for name in PRESERVED_LAUNCHERS:
+            if name not in RELOCATED_SCRIPTS:
+                self.make_file(local_bin / name, "#!/usr/bin/python3.8\nactive launcher\n")
         stale = [self.make_file(local_bin / name, shebang) for name, shebang in (
             ("old-pip-tool", "#!/usr/bin/python3.8\n"),
             ("old-pip310", "#!/usr/bin/python3.10\n"),
@@ -517,7 +538,7 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         )]
         custom = self.make_file(local_bin / "custom-script", "#!/bin/sh\nkeep me\n")
         new_python = self.make_file(local_bin / "new-python-tool", "#!/usr/bin/python3.12\n")
-        for name in gatekeeper.RELOCATED_SCRIPTS:
+        for name in RELOCATED_SCRIPTS:
             self.make_file(self.system / "usr/local/bin" / name, f"#!/bin/sh\n{name}\n")
         bashrc = self.make_file(self.home / ".bashrc.local", (
             "export KEEP=yes\nsource ~/install/system/google-cloud-sdk/path.bash.inc\n"
@@ -542,9 +563,9 @@ class TestNixosStage2AndGatekeeper(unittest.TestCase):
         self.assertEqual(code, 0, errors)
         self.assertFalse(any(path.exists() for path in [*retired, disk, *stale]))
         self.assertEqual(bashrc.read_text(), "export KEEP=yes\n# keep this\n")
-        for name in gatekeeper.PRESERVED_LAUNCHERS:
+        for name in PRESERVED_LAUNCHERS:
             self.assertTrue((local_bin / name).exists(), name)
-        for name in gatekeeper.RELOCATED_SCRIPTS:
+        for name in RELOCATED_SCRIPTS:
             self.assertFalse((self.system / "usr/local/bin" / name).exists())
             self.assertTrue((local_bin / name).stat().st_mode & 0o111)
         self.assertTrue(all(path.exists() for path in (custom, new_python, retained)))

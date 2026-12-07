@@ -113,7 +113,7 @@ in {
 
   # Nix owns tools and base runtimes; project environments and agents stay mutable.
   home.packages = with pkgs; [
-    ripgrep fd bat fzf jq rclone restic pkgs.unstable.zstd git glab neovim ghostty tmux
+    ripgrep fd bat fzf jq gnutar rclone restic pkgs.unstable.zstd git glab neovim ghostty tmux
     awscli2 snowflake-cli babashka clojure leiningen ruff pyright tree-sitter
     xclip wl-clipboard pass gnupg
     pkgs.unstable.nodejs_24 python315
@@ -158,6 +158,8 @@ in {
     CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
     NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
     GIT_SSL_CAINFO = "/etc/ssl/certs/ca-certificates.crt";
+    GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV = "1";
+    AGENT_SKILLS_API = "https://catalyst-skills.prod.ginkgo.zone";
   };
 
   systemd.user.services.dotfiles-daily-backup = {

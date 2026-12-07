@@ -37,7 +37,7 @@ SNAPSHOT_ROOTS = (
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
     ".local/bin", ".config/monitors.xml", ".config/dconf", ".config/gh",
     ".config/glab-cli", ".config/gcloud", ".docker/config.json", ".local/share/keyrings",
-    ".local/share/linkding",
+    ".local/share/linkding", ".ginkgo-skills-warehouse", ".config/agent-harness",
 )
 EXCLUDED_CODE_REPOS = frozenset({"acs-mirror-local", "ginkgo-mirror-local", "hamilton-ultimate"})
 PRIVATE_EXCLUSIONS = (

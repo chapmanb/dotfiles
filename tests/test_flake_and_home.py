@@ -666,69 +666,113 @@ class TestFlakeAndHome(unittest.TestCase):
         self.assertTrue((ROOT / ".gitmodules").is_file())
         self.assertTrue((ROOT / "dotbot").is_dir())
 
+    def _nightly_workspace(self):
+        scratch = ROOT / "tmp"
+        scratch.mkdir(exist_ok=True)
+        return tempfile.TemporaryDirectory(prefix="test-nightly-maintenance-", dir=scratch)
+
+    def _nightly_stub(self, path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            '#!/usr/bin/env bash\n'
+            'log_call() { printf "%s\\t%s\\n" "$1" "$PATH" >> "$CALL_LOG"; }\n'
+            + body
+        )
+        path.chmod(0o755)
+
     def _nightly_maintenance_env(self, root):
         home = root / "home"
+        downloads = root / "downloads"
+        downloads.mkdir()
         for repo in ("acs-mirror", "ginkgo-software-mirror", "acs-scheduler"):
             (home / "ginkgo/code" / repo).mkdir(parents=True)
-
-        for path, body in (
-            ("home/.dotfiles/bin/daily-backup", 'echo "daily-backup $*" >> "$CALL_LOG"\n'
-             'if [ "${FAIL_MAINTENANCE:-0}" = "1" ]; then exit 1; fi\n'),
-            ("home/.dotfiles/bin/system-update", 'echo "system-update $*" >> "$CALL_LOG"\n'
-             'if [ "${FAIL_MAINTENANCE:-0}" = "1" ]; then exit 1; fi\n'),
-            ("home/.local/bin/catalyst-sync", 'echo "catalyst-sync $*" >> "$CALL_LOG"\n'
-             'printf "%s\\n" "$PATH" > "$HOME/catalyst-path"\n'
-             'if [ "${FAIL_CATALYST:-0}" = "1" ]; then exit 1; fi\n'),
-            ("bin/npx", 'echo "npx $*" >> "$CALL_LOG"\n'
-             'if [ "${FAIL_NPX:-0}" = "1" ]; then exit 1; fi\n'),
-            ("bin/uv", 'echo "uv $*" >> "$CALL_LOG"\n'
-             'printf "%s\\n" "$PATH" >> "$HOME/mirror-paths"\n'
-             'if [ "${FAIL_UV:-0}" = "1" ]; then exit 1; fi\n'),
-            ("bin/git", 'echo "git $*" >> "$CALL_LOG"\n'
-             'if [ "${FAIL_GIT:-0}" = "1" ]; then exit 1; fi\n'),
-            ("bin/date", 'echo "${FAKE_HOUR:-22}"\n'),
-            ("bin/systemctl", 'echo "systemctl $*" >> "$CALL_LOG"\n'),
-            ("bin/dbus-send", 'echo "dbus-send $*" >> "$CALL_LOG"\n'),
+        for path, failure in (
+            ("home/.dotfiles/bin/daily-backup", "FAIL_MAINTENANCE"),
+            ("home/.dotfiles/bin/system-update", "FAIL_MAINTENANCE"),
+            ("bin/npx", "FAIL_NPX"),
+            ("bin/uv", "FAIL_UV"),
+            ("bin/git", "FAIL_GIT"),
+            ("bin/systemctl", None),
+            ("bin/dbus-send", None),
         ):
-            stub = root / path
-            stub.parent.mkdir(parents=True, exist_ok=True)
-            stub.write_text("#!/usr/bin/env bash\n" + body)
-            stub.chmod(0o755)
+            body = f'log_call "{Path(path).name} $*"\n'
+            if failure:
+                body += f'exit "${{{failure}:-0}}"\n'
+            self._nightly_stub(root / path, body)
+        self._nightly_stub(root / "bin/date", 'echo "${FAKE_HOUR:-22}"\n')
+        self._nightly_stub(root / "bin/curl", '''
+while (( $# )); do
+    case "$1" in
+        -o|--output) output=$2; shift ;;
+        --output=*) output=${1#*=} ;;
+        https://*) url=$1 ;;
+    esac
+    shift
+done
+log_call "download ${url:?}"
+case "$url" in
+    https://catalyst-skills.prod.ginkgo.zone/*|https://catalyst.example/*) tool=catalyst-agent ;;
+    https://aa-agent-factory.prod.ginkgo.zone/*|https://factory.example/*) tool=agent-factory ;;
+    https://skills.prod.ginkgo.zone/*|https://warehouse.example/*) tool=ginkgo-skills-warehouse ;;
+    *) exit 1 ;;
+esac
+printf '%s\\n' "${output:?}" >> "$FIXTURES/download-paths"
+if [[ "$tool" == catalyst-agent && ${CATALYST_RESPONSE:-} == no-shebang ]]; then
+    printf '# proxy error, not an installer\\n' > "$output"
+    cat "$FIXTURES/$tool" >> "$output"
+else
+    cp "$FIXTURES/$tool" "$output" || exit
+fi
+if [[ "$tool" == catalyst-agent && ${CATALYST_RESPONSE:-} == download-failure ]]; then
+    exit 18
+fi
+''')
+        fixtures = root / "fixtures"
+        for tool in ("catalyst-agent", "agent-factory", "ginkgo-skills-warehouse"):
+            body = f'log_call "install {tool} $#"\n'
+            if tool == "ginkgo-skills-warehouse":
+                body += 'printf "%s\\n" "${GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV-}" >> "$FIXTURES/warehouse-uv"\n'
+            if tool == "catalyst-agent":
+                body += 'exit "${FAIL_CATALYST_INSTALL:-0}"\n'
+            self._nightly_stub(fixtures / tool, body)
 
         return {
             "HOME": str(home),
             "PATH": f"{root / 'bin'}:/usr/bin:/bin",
             "CALL_LOG": str(root / "calls.log"),
+            "FIXTURES": str(fixtures),
+            "TMPDIR": str(downloads),
         }
+
+    def _nightly_calls(self, log):
+        return [line.split("\t", 1)[0] for line in log.read_text().splitlines()]
 
     def test_nightly_maintenance_verifies_backup_and_runs_system_update(self):
         script = ROOT / "bin/nightly-maintenance"
         subprocess.run(["bash", "-n", str(script)], check=True)
-        with tempfile.TemporaryDirectory(prefix="test-nightly-maintenance-") as temporary:
+        with self._nightly_workspace() as temporary:
             base_env = self._nightly_maintenance_env(Path(temporary))
             log = Path(base_env["CALL_LOG"])
 
             # Off-VPN failure in acs-mirror check skips update/sync, still attempts git pull and powers off at 22:00.
             result = subprocess.run(
                 [str(script)],
-                env={**base_env, "FAIL_NPX": "1", "FAIL_CATALYST": "1", "FAIL_UV": "1",
+                env={**base_env, "FAIL_NPX": "1", "FAIL_UV": "1",
                      "FAIL_GIT": "1", "FAIL_MAINTENANCE": "1", "FAKE_HOUR": "22"},
                 check=True, text=True, capture_output=True,
             )
             self.assertIn("backup verification failed", result.stderr)
             self.assertIn("system update failed", result.stderr)
             self.assertIn("agent skills update failed", result.stderr)
-            self.assertIn("catalyst-sync failed", result.stderr)
             self.assertIn("acs-mirror sync failed", result.stderr)
             self.assertIn("ginkgo-software-mirror sync failed", result.stderr)
             self.assertIn("acs-scheduler pull failed", result.stderr)
             self.assertEqual(
-                log.read_text().splitlines(),
+                [call for call in self._nightly_calls(log) if not call.startswith(("download ", "install "))],
                 [
                     "daily-backup verify",
                     "system-update run --execute --confirm --nightly --allow-inactive-drivestrike",
                     "npx --yes skills update -g -y",
-                    "catalyst-sync --all",
                     "uv run acs-mirror check",
                     "uv run ginkgo-mirror check",
                     "git pull origin master",
@@ -744,12 +788,11 @@ class TestFlakeAndHome(unittest.TestCase):
                 check=True, text=True, capture_output=True,
             )
             self.assertEqual(
-                log.read_text().splitlines(),
+                [call for call in self._nightly_calls(log) if not call.startswith(("download ", "install "))],
                 [
                     "daily-backup verify",
                     "system-update run --execute --confirm --nightly --allow-inactive-drivestrike",
                     "npx --yes skills update -g -y",
-                    "catalyst-sync --all",
                     "uv run acs-mirror check",
                     "uv run acs-mirror update",
                     "uv run acs-mirror sync",
@@ -760,60 +803,111 @@ class TestFlakeAndHome(unittest.TestCase):
                 ],
             )
 
-    def test_nightly_maintenance_runs_catalyst_sync_with_trailing_local_bin(self):
+    def test_nightly_maintenance_syncs_managed_agent_tools(self):
         script = ROOT / "bin/nightly-maintenance"
-        for scenario in ("minimal PATH", "local bin present", "non-zero exit", "missing", "non-executable"):
-            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
+        before_tools = [
+            "daily-backup verify",
+            "system-update run --execute --confirm --nightly --allow-inactive-drivestrike",
+            "npx --yes skills update -g -y",
+        ]
+        after_tools = [f"uv run {mirror} {step}"
+                       for mirror in ("acs-mirror", "ginkgo-mirror")
+                       for step in ("check", "update", "sync")]
+        after_tools += ["git pull origin master", "systemctl poweroff -i"]
+
+        def install(tool, base_url):
+            return [f"download {base_url}/distribution/install.sh", f"install {tool} 0"]
+
+        catalyst = install("catalyst-agent", "https://catalyst-skills.prod.ginkgo.zone")
+        factory = install("agent-factory", "https://aa-agent-factory.prod.ginkgo.zone")
+        warehouse = install("ginkgo-skills-warehouse", "https://skills.prod.ginkgo.zone")
+        doctor = ["agent-factory doctor"]
+        warehouse_sync = ["ginkgo-skills-warehouse sync", "ginkgo-skills-warehouse upgrade-tools"]
+        current = {"FACTORY_DOCTOR": '{"up_to_date":true,"served_version":"available"}'}
+        older = {"FACTORY_DOCTOR": '{"up_to_date":false,"served_version":"available"}'}
+        scenarios = (
+            ("bootstrap", {}, (), catalyst + factory + warehouse, None),
+            ("override installer URLs", {
+                "AGENT_SKILLS_API": "https://catalyst.example",
+                "AGENT_FACTORY_URL": "https://factory.example",
+                "GINKGO_SKILLS_WAREHOUSE_URL": "https://warehouse.example",
+            }, (".local/bin",),
+             install("catalyst-agent", "https://catalyst.example")
+             + install("agent-factory", "https://factory.example")
+             + install("ginkgo-skills-warehouse", "https://warehouse.example"), None),
+            ("factory current", {**current, "WAREHOUSE_SYNC_STATUS": "0"},
+             (".local/bin", ".bun/bin"), catalyst + doctor + warehouse_sync, None),
+            ("factory upgrade", {**older, "WAREHOUSE_SYNC_STATUS": "0"},
+             (".bun/bin",), catalyst + doctor + factory + warehouse_sync, None),
+            ("factory doctor failed", {**older, "FACTORY_DOCTOR_STATUS": "1", "WAREHOUSE_SYNC_STATUS": "0"},
+             (), catalyst + doctor + warehouse_sync, "agent-factory"),
+            ("factory doctor invalid JSON", {
+                "FACTORY_DOCTOR": older["FACTORY_DOCTOR"] + "\ninvalid trailing output",
+                "WAREHOUSE_SYNC_STATUS": "0",
+            }, (), catalyst + doctor + warehouse_sync, "agent-factory"),
+            ("factory has no served version", {"FACTORY_DOCTOR": '{"up_to_date":false,"served_version":null}'},
+             (), catalyst + doctor + warehouse, "agent-factory"),
+            ("warehouse sync failed", {"WAREHOUSE_SYNC_STATUS": "1"},
+             (), catalyst + factory + warehouse_sync[:1], "ginkgo-skills-warehouse"),
+            ("installer missing leading shebang", {"CATALYST_RESPONSE": "no-shebang"},
+             (), catalyst[:1] + factory + warehouse, "catalyst-agent"),
+            ("installer download failed", {"CATALYST_RESPONSE": "download-failure"},
+             (), catalyst[:1] + factory + warehouse, "catalyst-agent"),
+            ("installer execution failed", {"FAIL_CATALYST_INSTALL": "1"},
+             (), catalyst + factory + warehouse, "catalyst-agent"),
+        )
+        for scenario, options, present, managed_calls, failed_tool in scenarios:
+            with self.subTest(scenario=scenario), self._nightly_workspace() as temporary:
                 root = Path(temporary)
                 env = self._nightly_maintenance_env(root)
+                env.update(options, GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV="0")
                 home = Path(env["HOME"])
-                local_bin = home / ".local/bin"
-                catalyst = local_bin / "catalyst-sync"
-                shadow = root / "bin/catalyst-sync"
-                shadow.write_text('#!/usr/bin/env bash\necho "unexpected catalyst-sync" >> "$CALL_LOG"\n')
-                shadow.chmod(0o755)
-
-                daytime = scenario in ("minimal PATH", "local bin present")
-                catalyst_executable = scenario not in ("missing", "non-executable")
-                env["FAKE_HOUR"] = "10" if daytime else "22"
-                if scenario == "local bin present":
-                    env["PATH"] = f"{root / 'bin'}:{local_bin}:/usr/bin:/bin"
-                    expected_catalyst_path = env["PATH"]
-                else:
-                    expected_catalyst_path = f'{env["PATH"]}:{local_bin}'
-                if scenario == "non-zero exit":
-                    env["FAIL_CATALYST"] = "1"
-                elif scenario == "missing":
-                    catalyst.unlink()
-                elif scenario == "non-executable":
-                    catalyst.chmod(0o644)
+                if "FACTORY_DOCTOR" in options:
+                    self._nightly_stub(home / ".local/bin/agent-factory", '''
+log_call "agent-factory $*"
+printf '%s\\n' "$FACTORY_DOCTOR"
+exit "${FACTORY_DOCTOR_STATUS:-0}"
+''')
+                if "WAREHOUSE_SYNC_STATUS" in options:
+                    self._nightly_stub(home / ".local/bin/ginkgo-skills-warehouse", '''
+log_call "ginkgo-skills-warehouse $*"
+printf '%s\\n' "$GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV" >> "$FIXTURES/warehouse-uv"
+if [[ "$1" == sync ]]; then exit "$WAREHOUSE_SYNC_STATUS"; fi
+''')
+                base_path = ":".join([str(root / "bin"), *(str(home / p) for p in present), "/usr/bin", "/bin"])
+                env["PATH"] = base_path
+                managed_path = ":".join([base_path, *(str(home / p) for p in (".local/bin", ".bun/bin")
+                                                     if p not in present)])
 
                 result = subprocess.run([str(script), "run"], env=env, check=True,
                                         text=True, capture_output=True)
-                expected_calls = ["npx --yes skills update -g -y"]
-                if catalyst_executable:
-                    expected_calls.append("catalyst-sync --all")
-                mirror_calls = [f"uv run {mirror} {step}"
-                                for mirror in ("acs-mirror", "ginkgo-mirror")
-                                for step in ("check", "update", "sync")]
-                expected_calls.extend(mirror_calls)
-                expected_calls.append("git pull origin master")
-                if not daytime:
-                    expected_calls.append("systemctl poweroff -i")
-                self.assertEqual(Path(env["CALL_LOG"]).read_text().splitlines()[2:], expected_calls)
-                if catalyst_executable:
-                    self.assertEqual((home / "catalyst-path").read_text().splitlines(),
-                                     [expected_catalyst_path])
-                self.assertEqual((home / "mirror-paths").read_text().splitlines(),
-                                 [env["PATH"]] * len(mirror_calls))
-                if daytime:
-                    self.assertNotIn("catalyst-sync failed", result.stderr)
-                else:
-                    self.assertIn("catalyst-sync failed", result.stderr)
+                expected_trace = [f"{call}\t{path}" for calls, path in (
+                    (before_tools, base_path), (managed_calls, managed_path), (after_tools, base_path),
+                ) for call in calls]
+                self.assertEqual(Path(env["CALL_LOG"]).read_text().splitlines(), expected_trace)
+                for tool in ("catalyst-agent", "agent-factory", "ginkgo-skills-warehouse"):
+                    warning = f"{tool} sync failed"
+                    if tool == failed_tool:
+                        self.assertIn(warning, result.stderr)
+                        self.assertNotIn(warning, result.stdout)
+                    else:
+                        self.assertNotIn(warning, result.stderr)
+
+                fixtures = Path(env["FIXTURES"])
+                warehouse_calls = sum(call.startswith(("ginkgo-skills-warehouse ",
+                                                       "install ginkgo-skills-warehouse "))
+                                      for call in managed_calls)
+                self.assertEqual((fixtures / "warehouse-uv").read_text().splitlines(), ["1"] * warehouse_calls)
+                files = (fixtures / "download-paths").read_text().splitlines()
+                download_dir = Path(env["TMPDIR"])
+                self.assertEqual(len(files), sum(call.startswith("download ") for call in managed_calls))
+                for file in files:
+                    self.assertTrue(Path(file).is_relative_to(download_dir), file)
+                self.assertEqual(list(download_dir.iterdir()), [])
 
     def test_nightly_maintenance_can_disable_and_reenable_shutdown(self):
         script = ROOT / "bin/nightly-maintenance"
-        with tempfile.TemporaryDirectory(prefix="test-nightly-shutdown-toggle-") as temporary:
+        with self._nightly_workspace() as temporary:
             base_env = self._nightly_maintenance_env(Path(temporary))
             log = Path(base_env["CALL_LOG"])
 
@@ -842,10 +936,9 @@ class TestFlakeAndHome(unittest.TestCase):
                 env=base_env,
                 check=True, text=True, capture_output=True,
             )
-            calls = log.read_text().splitlines()
+            calls = self._nightly_calls(log)
             self.assertNotIn("systemctl poweroff -i", calls)
             self.assertIn("daily-backup verify", calls)
-            self.assertIn("catalyst-sync --all", calls)
             self.assertIn("git pull origin master", calls)
 
             # Re-enabling shutdown restores poweroff during the nightly window.
@@ -860,7 +953,7 @@ class TestFlakeAndHome(unittest.TestCase):
                 env=base_env,
                 check=True, text=True, capture_output=True,
             )
-            self.assertIn("systemctl poweroff -i", log.read_text().splitlines())
+            self.assertIn("systemctl poweroff -i", self._nightly_calls(log))
 
             bad = subprocess.run(
                 [str(script), "unknown-subcommand"],

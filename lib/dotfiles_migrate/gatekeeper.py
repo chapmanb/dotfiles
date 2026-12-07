@@ -46,7 +46,7 @@ RELOCATED_SCRIPTS = ("gws", "fix_docker_vpn.sh", "fix_docker_vpn_chris.sh")
 PRESERVED_LAUNCHERS = frozenset((
     "claude", "codex", "herdr", "pibox", "nori-auth", "skills-curl", "skills-curl.ps1",
     "catalyst-agent-hook-runner", "catalyst-agent-skills-auth", "keyring", "poetry",
-    "python3.12", *RELOCATED_SCRIPTS,
+    "agent-factory", "ginkgo-skills-warehouse", "python3.12", *RELOCATED_SCRIPTS,
 ))
 PROTECTED_HOST_PACKAGES = frozenset((
     "ubuntu-desktop", "gdm3", "gnome-shell", "gnome-terminal", "network-manager",

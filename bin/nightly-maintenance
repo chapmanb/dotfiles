@@ -1,14 +1,67 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-sync_catalyst() {
-    local local_bin="$HOME/.local/bin"
-    local catalyst_path="${PATH-}"
-    if [[ ":$catalyst_path:" != *":$local_bin:"* ]]; then
-        catalyst_path="${catalyst_path:+$catalyst_path:}$local_bin"
-    fi
-    PATH="$catalyst_path" "$local_bin/catalyst-sync" --all
+append_user_launcher_paths() {
+    local launcher_dir
+    for launcher_dir in "$HOME/.local/bin" "$HOME/.bun/bin"; do
+        if [[ ":${PATH-}:" != *":$launcher_dir:"* ]]; then
+            PATH="${PATH:+$PATH:}$launcher_dir"
+        fi
+    done
+    export PATH
 }
+
+run_installer() (
+    local installer signature
+    installer=$(mktemp) || return
+    trap 'rm -f -- "$installer"' EXIT
+
+    curl -fsSL --connect-timeout 15 --max-time 120 -o "$installer" -- "$1" || return
+    signature=$(head -c 2 -- "$installer") || return
+    if [[ "$signature" != '#!' ]]; then
+        echo "nightly-maintenance: downloaded installer lacks a leading shebang" >&2
+        return 1
+    fi
+    bash "$installer"
+)
+
+sync_catalyst() (
+    append_user_launcher_paths
+    local base_url="${AGENT_SKILLS_API:-https://catalyst-skills.prod.ginkgo.zone}"
+    run_installer "$base_url/distribution/install.sh"
+)
+
+sync_agent_factory() (
+    append_user_launcher_paths
+    local base_url="${AGENT_FACTORY_URL:-https://aa-agent-factory.prod.ginkgo.zone}"
+    local factory="$HOME/.local/bin/agent-factory"
+    if [[ -x "$factory" ]]; then
+        local doctor decision
+        doctor=$("$factory" doctor) || return
+        decision=$(jq -ers '
+            select(length == 1) | .[0] | objects
+            | if .up_to_date == true then "current"
+              elif (.served_version | type == "string" and length > 0) then "upgrade"
+              else empty end
+        ' <<< "$doctor") || return
+        if [[ "$decision" == current ]]; then
+            return 0
+        fi
+    fi
+    run_installer "$base_url/distribution/install.sh"
+)
+
+sync_ginkgo_skills_warehouse() (
+    append_user_launcher_paths
+    local base_url="${GINKGO_SKILLS_WAREHOUSE_URL:-https://skills.prod.ginkgo.zone}"
+    local warehouse="$HOME/.local/bin/ginkgo-skills-warehouse"
+    export GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV=1
+    if [[ -x "$warehouse" ]]; then
+        "$warehouse" sync && "$warehouse" upgrade-tools
+    else
+        run_installer "$base_url/distribution/install.sh"
+    fi
+)
 
 sync_acs_mirror() {
     cd "$HOME/ginkgo/code/acs-mirror" &&
@@ -85,7 +138,15 @@ run_maintenance() {
     fi
 
     if ! sync_catalyst; then
-        echo "nightly-maintenance: catalyst-sync failed; continuing to remaining steps" >&2
+        echo "nightly-maintenance: catalyst-agent sync failed; continuing to remaining steps" >&2
+    fi
+
+    if ! sync_agent_factory; then
+        echo "nightly-maintenance: agent-factory sync failed; continuing to remaining steps" >&2
+    fi
+
+    if ! sync_ginkgo_skills_warehouse; then
+        echo "nightly-maintenance: ginkgo-skills-warehouse sync failed; continuing to remaining steps" >&2
     fi
 
     # Check, update, and sync acs-mirror (best-effort when off VPN)

@@ -40,7 +40,7 @@ SNAPSHOT_PATHS = (
     ".config/msmtp", ".config/gspread", ".config/rclone", ".config/autostart",
     ".local/bin", ".config/monitors.xml", ".config/dconf", ".config/gh",
     ".config/glab-cli", ".config/gcloud", ".docker/config.json", ".local/share/keyrings",
-    ".local/share/linkding",
+    ".local/share/linkding", ".ginkgo-skills-warehouse", ".config/agent-harness",
 )
 ARTIFACTS = (
     ".venv", "venv", ".pixi", "node_modules", "target", "__pycache__", ".mypy_cache",
@@ -1256,6 +1256,23 @@ class TestDailyBackup(DailyBackupTestCase):
         self.assertLess(self.runner.calls.index(backup[0]), self.runner.calls.index(forget[0]))
         report = json.loads(self.report.read_text())
         self.assertEqual(report["Snapshot Backup"]["status"], "UNVERIFIED")
+
+    def test_managed_agent_tool_state_routed_to_restic_only(self):
+        warehouse = self.home / ".ginkgo-skills-warehouse"
+        factory = self.home / ".config/agent-harness"
+        subscriptions = self.file(warehouse / "subscriptions.json", '{"bundles": ["example"]}')
+        config = self.file(factory / "config.json", '{"profile": "example"}')
+
+        self.ok("init")
+        self.ok("run")
+
+        sources = self.runner.snapshots[-1]["paths"]
+        for root, state in ((warehouse, subscriptions), (factory, config)):
+            with self.subTest(root=root.name):
+                self.assertIn(str(root), sources)
+                self.assertIn(str(state), self.runner.snapshot_files)
+        self.assertEqual({call[4] for call in self.rclone_calls("sync")},
+                         {str(self.home / root) for root in ROOTS})
 
     def test_run_executes_browsable_sync_with_dated_trash_rollover(self):
         self.ok("init")

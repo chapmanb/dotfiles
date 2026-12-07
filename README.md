@@ -40,6 +40,42 @@ Eastern user timer. Inspect it with
 `journalctl --user -u dotfiles-daily-backup.service`.
 Passwords, credentials and Cisco assets must stay outside this repository.
 
+## Managed Agent Tools
+
+Nix supplies the shared runtimes and Home Manager exports `AGENT_SKILLS_API`
+for Catalyst skills and `GINKGO_SKILLS_WAREHOUSE_NO_INSTALL_UV=1` so Warehouse
+reuses Nix's `uv`. The three tools keep their binaries, skills and hooks in
+writable user directories so native updates can change them. Home Manager
+activation does not download or run their installers.
+
+After activating Home Manager, bootstrap from a host terminal with access to
+Ginkgo's services. Download each tool's native installer with
+`curl -fSL -o install.sh <installer-url>`, inspect it, then run `bash install.sh`.
+Download and run one at a time:
+
+- `catalyst-agent`: <https://catalyst-skills.prod.ginkgo.zone/distribution/install.sh>
+- `agent-factory`: <https://aa-agent-factory.prod.ginkgo.zone/distribution/install.sh>
+- `ginkgo-skills-warehouse`: <https://skills.prod.ginkgo.zone/distribution/install.sh>
+  (no bundle arguments needed).
+
+Run `agent-factory login` outside `pibox` so it can write its sign-in state.
+Check health with `agent-factory doctor` and `ginkgo-skills-warehouse doctor`.
+Subscribe or unsubscribe with `ginkgo-skills-warehouse install <bundle>` and
+`ginkgo-skills-warehouse remove <bundle>`. Use `ginkgo-skills-warehouse sync` to
+refresh the client and subscribed bundles, and `ginkgo-skills-warehouse upgrade-tools`
+to update companion tools.
+
+After updating global skills, `bin/nightly-maintenance` reruns the Catalyst
+installer, bootstraps Agent Factory if absent or upgrades it when `doctor`
+reports it is out of date and a release is available, and runs Warehouse's
+installer if absent or `sync` followed by `upgrade-tools` if installed. These
+steps add user launcher directories after the service's Nix tools on `PATH`.
+Each step warns on failure without blocking repository mirrors or scheduled
+shutdown.
+
+Encrypted Restic snapshots include `~/.config/agent-harness` and
+`~/.ginkgo-skills-warehouse`; neither root goes to browsable cloud sync.
+
 ## Local bookmarks
 
 The Bookmark Service runs linkding as an unprivileged user service at
