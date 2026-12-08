@@ -115,7 +115,7 @@ in {
   home.packages = with pkgs; [
     ripgrep fd bat fzf jq gnutar rclone restic pkgs.unstable.zstd git glab neovim ghostty tmux
     awscli2 snowflake-cli babashka clojure leiningen ruff pyright tree-sitter
-    xclip wl-clipboard pass gnupg
+    xclip wl-clipboard pass gnupg libnotify
     pkgs.unstable.nodejs_24 python315
     (lib.setPrio 6 python314) (lib.setPrio 7 python313)
     (lib.setPrio 8 python312) (lib.setPrio 9 python311)
@@ -190,6 +190,41 @@ in {
       OnCalendar = "*-*-* 22:00:00 America/New_York";
       Persistent = true;
       Unit = "dotfiles-daily-backup.service";
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
+
+  systemd.user.services.todo-track-poll =
+    let
+      localBin = "${config.home.homeDirectory}/.local/bin";
+      todoTrack = "${localBin}/todo-track";
+    in {
+      Unit = {
+        Description = "Poll GitLab merge requests with todo-track";
+        Wants = [ "network-online.target" ];
+        After = [ "network-online.target" ];
+        ConditionFileIsExecutable = todoTrack;
+        X-SwitchMethod = "keep-old";
+      };
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${todoTrack} poll";
+        Environment = lib.mapAttrsToList (name: value: "${name}=${value}")
+          (config.home.sessionVariables // {
+            PATH = "${localBin}:${lib.makeBinPath config.home.packages}:/usr/bin:/bin";
+          });
+        TimeoutStartSec = "2m";
+        UMask = "0077";
+      };
+    };
+
+  systemd.user.timers.todo-track-poll = {
+    Unit.Description = "Schedule GitLab merge request polling";
+    Timer = {
+      OnBootSec = "1m";
+      OnUnitActiveSec = "3m";
+      AccuracySec = "15s";
+      Unit = "todo-track-poll.service";
     };
     Install.WantedBy = [ "timers.target" ];
   };
