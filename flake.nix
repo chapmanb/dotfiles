@@ -43,9 +43,17 @@
               postPatch = "";
               doCheck = false;
             });
-            snowflake-connector-python = pyPrev.snowflake-connector-python.overridePythonAttrs (old: {
+            snowflake-connector-python = pyPrev.snowflake-connector-python.overridePythonAttrs (old: rec {
+              version = "4.8.1";
+              src = unstable.fetchFromGitHub {
+                owner = "snowflakedb";
+                repo = "snowflake-connector-python";
+                tag = "v${version}";
+                hash = "sha256-Jz2HzSwio1RNx5Fl7QX+1AQ43DYsnLZHnC8BJTreLiU=";
+              };
               doCheck = false;
               dependencies = (old.dependencies or []) ++ [ pyFinal.boto3 pyFinal.botocore ];
+              pythonRelaxDeps = (old.pythonRelaxDeps or []) ++ [ "certifi" ];
             });
             snowflake-core = pyPrev.snowflake-core.overridePythonAttrs { doCheck = false; };
           });
@@ -62,16 +70,16 @@
           snowflake-cli = (unstable.snowflake-cli.override {
             python3Packages = snowflakePyPkgs;
           }).overridePythonAttrs (old: rec {
-            version = "3.31.0";
+            version = "3.36.0";
             src = unstable.fetchFromGitHub {
               owner = "snowflakedb";
               repo = "snowflake-cli";
               tag = "v${version}";
-              hash = "sha256-VMoyGwDI/RL7ZkIfOU2ftZoKaUcI/+/54o0xtjhMBLQ=";
+              hash = "sha256-w50rukuPhHxzSiimFE3yKcOJeekxMFYqVoYsV4NKbCE=";
             };
             patches = [];
             dependencies = old.dependencies ++ (with snowflakePyPkgs; [
-              click configobj jaraco-context keyring protobuf python-dotenv websocket-client
+              certifi click configobj jaraco-context keyring packaging protobuf python-dotenv websocket-client
             ]);
             pythonRemoveDeps = [ "snowflake-snowpark-python" ];
             doCheck = false;
