@@ -70,6 +70,12 @@ vim.opt.relativenumber = true
 -- enable mouse mode, can be useful for resizing splits
 vim.opt.mouse = "a"
 
+-- Prefer xclip over wl-copy when X11/XWayland is available so GNOME Wayland
+-- does not raise focus notifications from wl-copy's transient window on edits.
+if vim.env.DISPLAY and vim.env.DISPLAY ~= "" and vim.fn.executable("xclip") == 1 then
+  vim.g.clipboard = "xclip"
+end
+
 -- sync clipboard between OS and neovim.
 --  remove this option if you want your OS clipboard to remain independent.
 --  see `:help 'clipboard'`
